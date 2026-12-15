@@ -161,7 +161,7 @@ fn read_text(text: &str) -> io::Result<Raw> {
     let system = head[4].trim();
     let system = if system == "unknown system" { "" } else { system }.to_string();
     let Some(grid) = head.get(5) else {
-        return Err(bad("the DOSCAR has a header but no DOS (did the run stop before writing it?)"));
+        return Err(bad("this DOSCAR has only its 5-line header, no DOS. VASP writes the DOS near the end of a run, so this run stopped before that, or is still going"));
     };
     let g: Vec<f64> = grid.split_whitespace().filter_map(fortran_float).collect();
     if g.len() < 4 {
@@ -588,6 +588,20 @@ mod tests {
         let p = dir.join("DOSCAR");
         std::fs::write(&p, s).unwrap();
         p
+    }
+
+    #[test]
+    fn a_doscar_without_a_dos_says_why() {
+        let dir = std::env::temp_dir().join(format!("cview_doscar_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("DOSCAR");
+        let header = "   1   1   1   0\n  0.1E+02  0.2E-09  0.2E-09  0.2E-09  0.5E-15\n  1.0E-004\n  CAR \n unknown system\n";
+        for (text, says) in [(header, "only its 5-line header"), ("", "empty")] {
+            std::fs::write(&p, text).unwrap();
+            let e = crate::io::load_dos(&p.to_string_lossy()).unwrap_err().to_string();
+            assert!(e.contains(says), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

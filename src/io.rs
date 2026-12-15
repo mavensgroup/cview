@@ -332,6 +332,9 @@ pub fn load_dos(path: &str) -> std::io::Result<crate::model::dos::Dos> {
 /// `load_dos`, giving None once `cancelled` says so (a vasprun.xml is read
 /// by streaming and can be large).
 pub fn load_dos_cancellable(path: &str, cancelled: &dyn Fn() -> bool) -> std::io::Result<Option<crate::model::dos::Dos>> {
+    if std::fs::metadata(path)?.len() == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the file is empty (0 bytes)"));
+    }
     if doscar::sniff(path) {
         doscar::parse(path).map(Some)
     } else if sprkkr_dos::sniff(path) {

@@ -16,6 +16,7 @@ Quantum Espresso is planned.
 
   `*_SCFSTART.dos` files are skipped: SPR-KKR writes them at the start of a self-consistent run, not as a DOS calculation.
 - If nothing is found, the window opens empty. Use **Open…** to choose a file.
+- If a file cannot be read, the window says why. The usual case is a `DOSCAR` with only its 5-line header: VASP writes the DOS near the end of a run, so that run stopped early or is still going.
 - **File → Open** on a DOSCAR or `.dos` file opens it straight in this window rather than as a structure. A `vasprun.xml` opened that way is a structure (its last ionic step); its DOS is read from this window's **Open…**, or from the menu while its tab is active.
 
 ## The plot

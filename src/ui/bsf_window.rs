@@ -16,7 +16,7 @@ use crate::rendering::mpl_cmaps;
 use crate::rendering::mpl_style::Style;
 use crate::rendering::plot;
 use crate::state::AppState;
-use crate::ui::dos_window::{load_style, style_items};
+use crate::ui::dos_window::{canvas_message, load_style, show_failure, style_items};
 use crate::utils::console;
 use gtk4::prelude::*;
 use gtk4::{
@@ -35,6 +35,8 @@ struct Page {
     shows: Vec<Show>,
     job: Option<crate::utils::task::JobHandle>,
     busy: Option<&'static str>,
+    /// Why the last file opened could not be read.
+    failed: Option<String>,
     style: Style,
     style_spec: String,
 }
@@ -211,6 +213,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         shows: Vec::new(),
         job: None,
         busy: None,
+        failed: None,
         style,
         style_spec: spec.clone(),
     }));
@@ -258,15 +261,8 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
                     cr.restore().ok();
                 }
                 _ => {
-                    cr.set_source_rgb(1.0, 1.0, 1.0);
-                    cr.paint().ok();
-                    cr.set_source_rgb(0.4, 0.4, 0.4);
-                    cr.select_font_face("Sans", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Normal);
-                    cr.set_font_size(14.0);
-                    let msg = p.busy.unwrap_or("Open an SPR-KKR Bloch spectral function (*.bsf, TASK BSF)");
-                    let ext = cr.text_extents(msg).map(|e| e.width()).unwrap_or(0.0);
-                    cr.move_to((w - ext) / 2.0, h / 2.0);
-                    cr.show_text(msg).ok();
+                    let msg = p.busy.or(p.failed.as_deref()).unwrap_or("Open an SPR-KKR Bloch spectral function (*.bsf, TASK BSF)");
+                    canvas_message(cr, w, h, msg);
                 }
             }
         });
@@ -515,6 +511,7 @@ fn load(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf) {
                 let mut p = page2.borrow_mut();
                 p.job = None;
                 p.busy = None;
+                p.failed = None;
             }
             match result {
                 Ok(b) => {
@@ -522,7 +519,9 @@ fn load(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf) {
                     show_bsf(&page2, &ui2, path, b);
                 }
                 Err(e) => {
-                    console::log_error(&format!("Error reading '{}': {}", path.display(), e));
+                    let shown = page2.borrow().path.clone().filter(|_| page2.borrow().bsf.is_some());
+                    let msg = show_failure(&ui2.summary, shown.as_deref(), &path, &e);
+                    page2.borrow_mut().failed = Some(msg);
                     redraw(&ui2);
                 }
             }
@@ -585,6 +584,7 @@ fn show_bsf(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bsf) {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         w.set_title(Some(&format!("Bloch Spectral Function \u{2014} {name}")));
     }
+    ui.summary.remove_css_class("error");
     ui.summary.set_text(&summary);
     console::info(&summary);
     set_enabled(ui, true);

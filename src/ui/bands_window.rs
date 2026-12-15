@@ -19,7 +19,7 @@ use crate::rendering::band_plot::{self, BandView, SpinShow};
 use crate::rendering::mpl_style::Style;
 use crate::rendering::plot;
 use crate::state::AppState;
-use crate::ui::dos_window::{load_style, markup_check, selected_atoms, style_items, switch_box};
+use crate::ui::dos_window::{canvas_message, load_style, markup_check, selected_atoms, show_failure, style_items, switch_box};
 use crate::utils::console;
 use gtk4::prelude::*;
 use gtk4::{
@@ -276,17 +276,8 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
                     cr.restore().ok();
                 }
                 _ => {
-                    cr.set_source_rgb(1.0, 1.0, 1.0);
-                    cr.paint().ok();
-                    cr.set_source_rgb(0.4, 0.4, 0.4);
-                    cr.select_font_face("Sans", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Normal);
-                    cr.set_font_size(14.0);
-                    let msg = p.busy.or(p.failed.as_deref()).unwrap_or("Open the bands of a VASP run (vasprun.xml, EIGENVAL or PROCAR)");
-                    for (i, line) in msg.lines().enumerate() {
-                        let ext = cr.text_extents(line).map(|e| e.width()).unwrap_or(0.0);
-                        cr.move_to((w - ext) / 2.0, h / 2.0 + 22.0 * i as f64);
-                        cr.show_text(line).ok();
-                    }
+                    let msg = p.busy.or(p.failed.as_deref()).unwrap_or("Open a band-structure file (VASP vasprun.xml, EIGENVAL or PROCAR)");
+                    canvas_message(cr, w, h, msg);
                 }
             }
         });
@@ -655,12 +646,11 @@ fn load(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, want: Option<Fat>
                     show_bands(&page2, &ui2, path, b, fat);
                 }
                 Err(e) => {
-                    console::log_error(&format!("Error reading '{}': {}", path.display(), e));
-                    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    page2.borrow_mut().failed = Some(format!("{name}: {e}"));
-                    // With bands already shown the reason goes under them.
-                    if page2.borrow().bands.is_some() {
-                        ui2.summary.set_text(&format!("{name}: {e}"));
+                    let shown = page2.borrow().path.clone().filter(|_| page2.borrow().bands.is_some());
+                    let msg = show_failure(&ui2.summary, shown.as_deref(), &path, &e);
+                    page2.borrow_mut().failed = Some(msg);
+                    if shown.is_none() {
+                        ui2.file_label.set_text(&path.display().to_string());
                     }
                     ui2.fat_btn.set_label("Load Fat Bands");
                     ui2.fat_btn.set_sensitive(page2.borrow().bands.is_some() && !fat);
@@ -717,6 +707,7 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         w.set_title(Some(&format!("Band Structure \u{2014} {name}")));
     }
+    ui.summary.remove_css_class("error");
     ui.summary.set_text(&summary);
     if !fat || !same_file {
         console::info(&summary);
