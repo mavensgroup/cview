@@ -36,23 +36,72 @@ open an issue before starting on one so work isn't duplicated.
 - [x] **Defect figures** in the 3D charge density window: crop box, bonds,
   markers (cube, ring, dot) with labels placed clear of the atoms, atom
   highlights, and figures rendered from a scene file without the GUI.
-- [ ] Build skyrmion lattices; m_z = 0 isosurface for thick films.
+- [x] **LAMMPS molecular systems**: elements, molecules and bonds from the
+  data file, chains made whole across the box, lines and backbone-tube views
+  coloured by molecule.
 - [ ] Magnetic moment arrows in the 3D charge density window.
 - [ ] **Thermal ellipsoids** from anisotropic displacement parameters in CIF.
 - [ ] Overlay two structures in one view.
 
-## File formats
+## Post-processing (DFT output)
 
+- [x] **Charge density** from VASP CHGCAR: 2D slices, 3D isosurfaces,
+  difference mode (Post-process → Charge Density).
+- [x] **SPR-KKR density of states** (`*.dos`): total, per atom type and
+  per orbital, spin-resolved, with electron counts and spin moments to E_F
+  (Post-process → Density of States).
+- [x] **Bloch spectral function** from SPR-KKR (`*.bsf`, with `*_spol.bsf`),
+  along the k-path and on a k-plane (constant-energy maps), as heatmaps
+  with a colour bar in the plot layer (Post-process → Bloch Spectral
+  Function).
+- [x] BSF from SPR-KKR 9.7: the observable files `_ORB`, `_ETD`, `_ALF`,
+  and the plane's origin KA (in the 9.7 file; for 8.6 from the output
+  beside it).
+- [x] SPR-KKR DOS read from 8.6 and 9.7 output and from a CPA alloy
+  (FeRh 50:50). SPR-KKR 7.7 to 9.7 write only `DOS-FMT: OLD-SPRKKR`.
+- [x] DOSCAR of a relaxation: the total VASP divides by NSW is restored
+  (checked against `vasprun.xml` on 44 runs).
+- [x] Band runs: E_F from the self-consistent run beside them; checked
+  against EIGENVAL and PROCAR for HfS₂ and bcc Fe.
+- [x] Bands from `KPOINTS_OPT` (VASP 6); checked on a VASP 6.4.1 file only.
+- [x] Spin direction in spin–orbit (non-collinear) runs: spin x, y, z of the
+  DOS, and bands coloured by it; checked on a WS₂ monolayer.
+- [ ] E_F for a band run from a self-consistent run that left only an OUTCAR
+  (a vasprun.xml or EIGENVAL is needed now).
+- [x] **VASP density of states** (DOSCAR): total, per species group and
+  per orbital; totals and moments from VASP's running count.
+- [x] VASP DOS from `vasprun.xml` (streamed, stops at `</dos>`).
+- [x] Plots in a **matplotlib style** (`.mplstyle`: matplotlib defaults,
+  seaborn, SciencePlots science/nature, the user's stylelib) — DOS.
+- [x] One plot layer for all line plots (`rendering/plot.rs`), with
+  **Matplotlib Script** export (the same figure as a matplotlib script + CSV).
+- [ ] Move the XRD pattern onto the plot layer, then drop the `plotters` crate.
+- [ ] The same styles for the Charge Density 2D slice plots (the plot
+  layer's heatmap and colour bar, as the spectral function uses).
+- [ ] Ship matplotlib's DejaVu Sans/Serif with CView so styles render with
+  the same fonts on every system.
+- [x] DOS and fat bands of chosen atoms (near a defect, say) and of single
+  orbitals (VASP). SPR-KKR's `.dos` has only types and s, p, d, f.
+- [x] **Band structure** from VASP `vasprun.xml`: streamed, path corners
+  named from a line-mode KPOINTS or the lattice's standard points, spin up
+  and down, fat bands per atom type and orbital.
+- [x] Bands from `EIGENVAL`/`PROCAR` (runs without a vasprun.xml).
+- [ ] Corner names for cells that are not in the standard setting.
+- [ ] Bands and DOS side by side in one figure.
+- [ ] Quantum Espresso bands and DOS.
 - [ ] Volumetric data from **XSF/AXSF** and **Gaussian cube**, in the existing
   Charge Density window.
+- [ ] Fermi surfaces from BXSF files.
+- [ ] Phonon mode animation.
+
+## File formats
+
 - [ ] Structures from WIEN2k, CASTEP, FHI-aims and ABINIT.
 
 ## Analysis
 
 - [ ] Measurements on five or more selected atoms (centroid, plane fit) and
   explicit Distance / Angle / Dihedral buttons.
-- [ ] Fermi surfaces from BXSF files.
-- [ ] Phonon mode animation.
 
 ## Automation
 

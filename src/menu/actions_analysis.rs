@@ -46,4 +46,34 @@ pub fn setup(
         }
     });
     app.add_action(&chgcar_action);
+
+    let dos_action = gtk4::gio::SimpleAction::new("open_dos", None);
+    let win_weak3 = window.downgrade();
+    let state_c3 = state.clone();
+    dos_action.connect_activate(move |_, _| {
+        if let Some(win) = win_weak3.upgrade() {
+            crate::ui::dos_window::show(&win, state_c3.clone(), None);
+        }
+    });
+    app.add_action(&dos_action);
+
+    let bands_action = gtk4::gio::SimpleAction::new("open_bands", None);
+    let win_weak4 = window.downgrade();
+    let state_c4 = state.clone();
+    bands_action.connect_activate(move |_, _| {
+        if let Some(win) = win_weak4.upgrade() {
+            crate::ui::bands_window::show(&win, state_c4.clone(), None);
+        }
+    });
+    app.add_action(&bands_action);
+
+    let bsf_action = gtk4::gio::SimpleAction::new("open_bsf", None);
+    let win_weak5 = window.downgrade();
+    let state_c5 = state.clone();
+    bsf_action.connect_activate(move |_, _| {
+        if let Some(win) = win_weak5.upgrade() {
+            crate::ui::bsf_window::show(&win, state_c5.clone(), None);
+        }
+    });
+    app.add_action(&bsf_action);
 }

@@ -1,6 +1,11 @@
 // src/io.rs
 pub mod chgcar;
+pub mod sprkkr_bsf;
+pub mod sprkkr_dos;
+pub mod doscar;
+pub mod eigenval;
 pub mod cif;
+pub mod lammps_data;
 pub mod lammps_dump;
 pub mod ldau;
 pub mod magmom;
@@ -10,6 +15,8 @@ pub mod poscar;
 pub mod qe;
 pub mod sprkkr;
 pub mod vasprun;
+pub mod vasprun_bands;
+pub mod vasprun_dos;
 pub mod xrd_exp;
 pub mod xyz;
 
@@ -35,6 +42,15 @@ pub struct Document {
     pub trajectory: Option<Trajectory>,
     /// Index of the frame `structure` was taken from.
     pub frame: usize,
+    /// Molecules and bonds of a classical MD system (LAMMPS), for the
+    /// structure and every frame.
+    pub topology: Option<crate::model::topology::Topology>,
+}
+
+impl Document {
+    pub fn single(structure: Structure) -> Document {
+        Document { structure, trajectory: None, frame: 0, topology: None }
+    }
 }
 
 /// Load `path` for display. Multi-frame files (vasprun.xml, QE relax/MD
@@ -44,9 +60,14 @@ pub fn load_document(path: &str, choice: FrameChoice) -> io::Result<Document> {
     if is_ovf_path(&path.to_lowercase()) {
         return ovf::load_document(path, choice);
     }
-    let traj = if lammps_dump::sniff(path) {
-        Some(lammps_dump::parse_trajectory(path)?)
-    } else if vasprun::sniff(path) {
+    if lammps_dump::sniff(path) {
+        return load_lammps_dump(path, choice);
+    }
+    if lammps_data::sniff(path) {
+        let (structure, topology) = lammps_data::parse(path)?.structure();
+        return Ok(Document { topology, ..Document::single(structure) });
+    }
+    let traj = if vasprun::sniff(path) {
         Some(vasprun::parse_trajectory(path)?)
     } else if is_qe_path(&path.to_lowercase()) {
         qe::parse_trajectory(path)?
@@ -60,10 +81,46 @@ pub fn load_document(path: &str, choice: FrameChoice) -> io::Result<Document> {
                 .structure_at(frame)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "file has no frames"))?;
             let trajectory = (t.len() > 1).then_some(t);
-            Ok(Document { structure, trajectory, frame })
+            Ok(Document { structure, trajectory, frame, topology: None })
         }
-        None => load_structure(path).map(|structure| Document { structure, trajectory: None, frame: 0 }),
+        None => load_structure(path).map(Document::single),
     }
+}
+
+/// A LAMMPS dump, named and bonded by the data file beside it when there is
+/// one (`lammps_data::find_beside`), with molecules made whole.
+fn load_lammps_dump(path: &str, choice: FrameChoice) -> io::Result<Document> {
+    use crate::utils::console;
+    let (mut t, info) = lammps_dump::parse_with_info(path)?;
+    let data = lammps_data::find_beside(path, t.species.len()).and_then(|p| match lammps_data::parse(&p.to_string_lossy()) {
+        Ok(d) => Some((p, d)),
+        Err(e) => {
+            console::log_warn(&format!("Not using {} as topology: {}", p.display(), e));
+            None
+        }
+    });
+    let topology = match lammps_data::attach(&mut t, &info, data.as_ref().map(|(_, d)| d)) {
+        Ok(topo) => {
+            if let Some((p, _)) = &data {
+                console::log_info(&format!(
+                    "Elements, molecules and bonds from the data file {} beside the dump",
+                    p.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            topo
+        }
+        Err(e) => {
+            let name = data.as_ref().map(|(p, _)| p.display().to_string()).unwrap_or_default();
+            console::log_warn(&format!("Not using {name} as topology: {e}"));
+            lammps_data::attach(&mut t, &info, None).unwrap_or(None)
+        }
+    };
+    let frame = t.index_of(choice);
+    let structure = t
+        .structure_at(frame)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "file has no frames"))?;
+    let trajectory = (t.len() > 1).then_some(t);
+    Ok(Document { structure, trajectory, frame, topology })
 }
 
 fn is_ovf_path(lower: &str) -> bool {
@@ -84,6 +141,10 @@ pub fn load_structure(path: &str) -> io::Result<Structure> {
 
     if vasprun::sniff(path) {
         return vasprun::parse(path);
+    }
+
+    if lammps_data::sniff(path) {
+        return lammps_data::parse(path).map(|d| d.structure().0);
     }
 
     // Check extension-based formats first
@@ -130,7 +191,7 @@ pub fn load_structure(path: &str) -> io::Result<Structure> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "CHGCAR files contain volumetric data, not structures. \
-             Use Analysis → Charge Density to visualize them.",
+             Use Post-process → Charge Density to visualize them.",
         ));
     }
 
@@ -212,4 +273,101 @@ mod dispatch_tests {
             assert!(!is_sprkkr_potential(no), "{no}");
         }
     }
+}
+
+/// True if `path` is a density-of-states file CView reads (SPR-KKR `.dos`,
+/// VASP DOSCAR), recognised by content.
+pub fn is_dos_file(path: &str) -> bool {
+    sprkkr_dos::sniff(path) || doscar::sniff(path)
+}
+
+/// VASP's plain band files. (A vasprun.xml is a structure first; the Band
+/// Structure window reads its bands.)
+pub fn is_bands_file(path: &str) -> bool {
+    eigenval::is_eigenval(path) || eigenval::is_procar(path)
+}
+
+/// The bands of a vasprun.xml, EIGENVAL or PROCAR; with `fat` also the
+/// fat-band weights. None once `cancelled`.
+pub fn load_bands_cancellable(
+    path: &str,
+    fat: Option<&vasprun_bands::Fat>,
+    cancelled: &dyn Fn() -> bool,
+) -> std::io::Result<Option<crate::model::bands::Bands>> {
+    if is_bands_file(path) {
+        eigenval::parse_cancellable(path, fat, cancelled)
+    } else if vasprun::sniff(path) {
+        vasprun_bands::parse_cancellable(path, fat, cancelled)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not a band-structure file CView reads (VASP vasprun.xml, EIGENVAL or PROCAR)",
+        ))
+    }
+}
+
+/// The band file to open for the run in `dir`: the newest vasprun.xml, else
+/// the EIGENVAL, else the PROCAR.
+pub fn find_bands_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut xml: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.contains("vasprun") && name.ends_with(".xml") && vasprun::sniff(&e.path().to_string_lossy())
+        })
+        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
+        .collect();
+    xml.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let plain = ["EIGENVAL", "PROCAR"].map(|n| dir.join(n)).into_iter().find(|p| is_bands_file(&p.to_string_lossy()));
+    xml.into_iter().next().map(|f| f.1).or(plain)
+}
+
+/// Read a density of states, whichever code wrote it.
+pub fn load_dos(path: &str) -> std::io::Result<crate::model::dos::Dos> {
+    load_dos_cancellable(path, &|| false).map(|d| d.expect("not cancelled"))
+}
+
+/// `load_dos`, giving None once `cancelled` says so (a vasprun.xml is read
+/// by streaming and can be large).
+pub fn load_dos_cancellable(path: &str, cancelled: &dyn Fn() -> bool) -> std::io::Result<Option<crate::model::dos::Dos>> {
+    if doscar::sniff(path) {
+        doscar::parse(path).map(Some)
+    } else if sprkkr_dos::sniff(path) {
+        sprkkr_dos::parse(path).map(Some)
+    } else if vasprun::sniff(path) {
+        vasprun_dos::parse_cancellable(path, cancelled)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not a density-of-states file CView reads (VASP DOSCAR or vasprun.xml, SPR-KKR .dos)",
+        ))
+    }
+}
+
+/// DOS files in `dir`: `DOSCAR*` and SPR-KKR `*.dos` (except `*_SCFSTART.dos`,
+/// written at the start of an SCF run, not by TASK DOS), newest first, then
+/// `*vasprun*.xml`, newest first (it may hold a DOS; reading it tells).
+pub fn find_dos_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<(bool, std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let name = p.file_name()?.to_string_lossy().to_string();
+            let path = p.to_string_lossy();
+            // "DOSCAR_OPT": the DOS of a KPOINTS_OPT path, not the crystal's.
+            if name.contains("_OPT") {
+                return None;
+            }
+            let dos_file = (name.starts_with("DOSCAR") && doscar::sniff(&path))
+                || (name.ends_with(".dos") && !name.ends_with("_SCFSTART.dos") && sprkkr_dos::sniff(&path));
+            let xml = !dos_file && name.contains("vasprun") && name.ends_with(".xml") && vasprun::sniff(&path);
+            (dos_file || xml).then(|| (xml, e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+        })
+        .collect();
+    found.sort_by_key(|f| (f.0, std::cmp::Reverse(f.1)));
+    found.into_iter().map(|(_, _, p)| p).collect()
 }

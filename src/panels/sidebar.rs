@@ -973,6 +973,11 @@ pub fn refresh_atom_list(container: &GtkBox, state: Rc<RefCell<AppState>>, noteb
 
     let nb_weak = notebook.downgrade();
 
+    // ── Molecules (LAMMPS systems with a topology) ───────────────────────────
+    if let Some(g) = molecules_group(&state, notebook) {
+        container.append(&g);
+    }
+
     // ── Auto-detect button ───────────────────────────────────────────────────
     let btn_auto = Button::with_label("Auto-detect Polyhedra");
     btn_auto.set_tooltip_text(Some(
@@ -1367,4 +1372,95 @@ pub fn refresh_atom_list(container: &GtkBox, state: Rc<RefCell<AppState>>, noteb
 
         container.append(&col);
     }
+}
+
+/// Representation, colouring and hydrogen controls for a tab whose file
+/// gave molecules and bonds (LAMMPS). None for any other tab.
+fn molecules_group(state: &Rc<RefCell<AppState>>, notebook: &Notebook) -> Option<GtkBox> {
+    use crate::state::MolRepr;
+    let (repr, by_mol, hide_h, summary) = {
+        let st = state.borrow();
+        let tab = st.active_tab();
+        let t = tab.topology()?;
+        let chains = tab.backbones().len();
+        let summary = format!(
+            "{} molecule(s), {} bonds from the file{}",
+            t.n_molecules,
+            t.bonds.len(),
+            if chains > 0 { format!(", {chains} chain(s)") } else { String::new() }
+        );
+        (tab.molecular.repr, tab.molecular.color_by_molecule, tab.molecular.hide_hydrogen, summary)
+    };
+
+    let vbox = GtkBox::new(Orientation::Vertical, 6);
+    vbox.set_margin_start(12);
+    vbox.set_margin_end(12);
+    vbox.set_margin_bottom(10);
+    let info = Label::builder().label(summary.as_str()).halign(Align::Start).wrap(true).build();
+    info.add_css_class("dim-label");
+    vbox.append(&info);
+
+    let row = GtkBox::new(Orientation::Horizontal, 8);
+    row.append(&Label::new(Some("Show:")));
+    let dd = DropDown::from_strings(&["Atoms", "Lines", "Backbone tube"]);
+    dd.set_hexpand(true);
+    dd.set_tooltip_text(Some(
+        "Atoms: ball and stick. Lines: bonds only, coloured by atom. \
+         Backbone tube: a tube along each chain; small molecules as lines.",
+    ));
+    dd.set_selected(match repr {
+        MolRepr::Atoms => 0,
+        MolRepr::Lines => 1,
+        MolRepr::Backbone => 2,
+    });
+    row.append(&dd);
+    vbox.append(&row);
+
+    let color = CheckButton::with_label("Colour by molecule");
+    color.set_active(by_mol);
+    vbox.append(&color);
+    let hide = CheckButton::with_label("Hide hydrogens");
+    hide.set_active(hide_h);
+    vbox.append(&hide);
+
+    let redraw = {
+        let nb = notebook.downgrade();
+        move || {
+            if let Some(da) = nb.upgrade().and_then(|nb| crate::ui::get_active_drawing_area(&nb)) {
+                da.queue_draw();
+            }
+        }
+    };
+    {
+        let (state, redraw) = (Rc::downgrade(state), redraw.clone());
+        dd.connect_selected_notify(move |dd| {
+            let Some(st) = state.upgrade() else { return };
+            st.borrow_mut().active_tab_mut().molecular.repr = match dd.selected() {
+                1 => MolRepr::Lines,
+                2 => MolRepr::Backbone,
+                _ => MolRepr::Atoms,
+            };
+            redraw();
+        });
+    }
+    {
+        let (state, redraw) = (Rc::downgrade(state), redraw.clone());
+        color.connect_toggled(move |b| {
+            let Some(st) = state.upgrade() else { return };
+            st.borrow_mut().active_tab_mut().molecular.color_by_molecule = b.is_active();
+            redraw();
+        });
+    }
+    {
+        let state = Rc::downgrade(state);
+        hide.connect_toggled(move |b| {
+            let Some(st) = state.upgrade() else { return };
+            st.borrow_mut().active_tab_mut().molecular.hide_hydrogen = b.is_active();
+            redraw();
+        });
+    }
+
+    let g = group("Molecules", &vbox);
+    g.set_margin_bottom(8);
+    Some(g)
 }

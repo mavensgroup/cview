@@ -38,6 +38,27 @@ pub fn open_path(ctx: &OpenContext, path_str: &str) {
         }
         return;
     }
+    if io::sprkkr_bsf::sniff(path_str) {
+        // A Bloch spectral function: the Post-process window.
+        if let Some(win) = ctx.window.upgrade() {
+            crate::ui::bsf_window::show(&win, st_rc, Some(std::path::PathBuf::from(path_str)));
+        }
+        return;
+    }
+    if io::is_bands_file(path_str) {
+        // An EIGENVAL or PROCAR: the Post-process window.
+        if let Some(win) = ctx.window.upgrade() {
+            crate::ui::bands_window::show(&win, st_rc, Some(std::path::PathBuf::from(path_str)));
+        }
+        return;
+    }
+    if io::is_dos_file(path_str) {
+        // A density of states, not a structure: the Post-process window.
+        if let Some(win) = ctx.window.upgrade() {
+            crate::ui::dos_window::show(&win, st_rc, Some(std::path::PathBuf::from(path_str)));
+        }
+        return;
+    }
     let filename = std::path::Path::new(path_str)
         .file_name()
         .unwrap_or_default()
@@ -45,26 +66,41 @@ pub fn open_path(ctx: &OpenContext, path_str: &str) {
         .to_string();
     let choice = st_rc.borrow().config.open_frame;
     let worker_path = path_str.to_string();
+    let worker_path_shown = worker_path.clone();
     let ctx = ctx.clone();
     let started = std::time::Instant::now();
     let job = crate::utils::task::spawn(
         move |_cancel| Some(io::load_document(&worker_path, choice)),
         move |result| match result {
-            Ok(doc) => show_document(&ctx, &filename, doc, started.elapsed()),
+            Ok(doc) => show_document(&ctx, &filename, &worker_path_shown, doc, started.elapsed()),
             Err(e) => console::log_error(&format!("Error loading '{}': {}", filename, e)),
         },
     );
     st_rc.borrow_mut().load_jobs.push(job);
 }
 
-fn show_document(ctx: &OpenContext, filename: &str, doc: io::Document, took: std::time::Duration) {
-    let io::Document { structure, trajectory, frame } = doc;
+fn show_document(ctx: &OpenContext, filename: &str, path: &str, doc: io::Document, took: std::time::Duration) {
+    let io::Document { structure, trajectory, frame, topology } = doc;
     let trajectory = trajectory.map(Rc::new);
-    let Some(tab_index) = place_structure(ctx, filename, structure, trajectory.clone(), frame) else {
+    let molecules = topology.as_ref().map(|t| (t.n_molecules, t.bonds.len()));
+    let Some(tab_index) = place_structure(ctx, filename, structure, trajectory.clone(), frame, topology) else {
         return;
     };
 
+    if let Some(st) = ctx.state.upgrade() {
+        if let Some(t) = st.borrow_mut().tabs.get_mut(tab_index) {
+            t.source_path = Some(std::path::PathBuf::from(path));
+        }
+    }
     console::log_info(&format!("Loaded: {} ({:.2} s)", filename, took.as_secs_f64()));
+    if std::env::var_os("CVIEW_BANDS_SNAPSHOT").is_some() {
+        // Debugging aid: open the Band Structure window (it saves itself).
+        gtk4::glib::idle_add_local_once(|| {
+            if let Some(app) = gtk4::gio::Application::default() {
+                app.activate_action("open_bands", None);
+            }
+        });
+    }
     if trajectory.is_some() && std::env::var_os("CVIEW_PLAYER_SNAPSHOT").is_some() {
         // Debugging aid: open the player straight away (it saves itself).
         gtk4::glib::idle_add_local_once(|| {
@@ -84,9 +120,121 @@ fn show_document(ctx: &OpenContext, filename: &str, doc: io::Document, took: std
     }
     let Some(st_rc) = ctx.state.upgrade() else { return };
     let s = st_rc.borrow();
+    if let Some((n_mol, n_bonds)) = molecules {
+        console::log_info(&molecules_message(filename, n_mol, n_bonds, s.tabs.get(tab_index)));
+    }
     if let Some(strc) = s.tabs.get(tab_index).and_then(|t| t.structure.as_ref()) {
         console::info_report(&report::structure_summary(strc, filename));
     }
+}
+
+/// LAMMPS files: dumps (`.dat` is used for both) and data files.
+const LAMMPS_PATTERNS: [&str; 7] = ["*.dump", "*.lammpstrj", "*.dat", "*.data", "*.lmp", "*.lammps", "data.*"];
+
+/// Give the current tab the elements, molecules and bonds of the LAMMPS
+/// data file at `path` (read and applied to every frame on a worker). Like
+/// opening a file, this resets the tab's undo history.
+pub fn load_topology(ctx: &OpenContext, path: &str) {
+    use crate::io::{lammps_data, lammps_dump::AtomInfo};
+    let Some(st_rc) = ctx.state.upgrade() else { return };
+    let (traj, info, had_traj, frame, n, tab_index) = {
+        let s = st_rc.borrow();
+        let tab = s.active_tab();
+        let Some(structure) = &tab.structure else {
+            console::log_error("Load LAMMPS Topology: open the dump first, then its data file");
+            return;
+        };
+        let n = structure.atoms.len();
+        let from_traj = tab.trajectory.as_ref().filter(|t| t.species.len() == n);
+        let traj = match from_traj {
+            Some(t) => (**t).clone(),
+            None => lammps_data::single_frame(structure),
+        };
+        // Molecule IDs the tab already has (a dump's `mol` column).
+        let mol = tab.topology().map(|t| t.molecule.iter().map(|&m| m as i64).collect());
+        let frame = if from_traj.is_some() { tab.trajectory_frame } else { 0 };
+        (traj, AtomInfo { ids: None, mol }, from_traj.is_some(), frame, n, s.active_tab_index)
+    };
+    let name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
+    let worker_path = path.to_string();
+    let ctx = ctx.clone();
+    let job = crate::utils::task::spawn(
+        move |_cancel| {
+            Some((|| {
+                let d = lammps_data::parse(&worker_path).map_err(|e| e.to_string())?;
+                let mut traj = traj;
+                let topo = lammps_data::attach(&mut traj, &info, Some(&d))?;
+                Ok::<_, String>((traj, topo))
+            })())
+        },
+        move |result| match result {
+            Ok((traj, topo)) => apply_topology(&ctx, tab_index, n, traj, had_traj, frame, topo, &name),
+            Err(e) => console::log_error(&format!("Load LAMMPS Topology: {name}: {e}")),
+        },
+    );
+    st_rc.borrow_mut().load_jobs.push(job);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_topology(
+    ctx: &OpenContext,
+    tab_index: usize,
+    n: usize,
+    traj: crate::model::trajectory::Trajectory,
+    had_traj: bool,
+    frame: usize,
+    topo: Option<crate::model::topology::Topology>,
+    name: &str,
+) {
+    let Some(st_rc) = ctx.state.upgrade() else { return };
+    let summary = topo.as_ref().map(|t| (t.n_molecules, t.bonds.len()));
+    {
+        let mut s = st_rc.borrow_mut();
+        // The tab may have been closed or changed while the file was read.
+        let Some(tab) = s.tabs.get_mut(tab_index).filter(|t| t.structure.as_ref().is_some_and(|x| x.atoms.len() == n)) else {
+            console::log_warn(&format!("Load LAMMPS Topology: the tab changed while {name} was read; nothing applied"));
+            return;
+        };
+        let Some(structure) = traj.structure_at(frame.min(traj.len().saturating_sub(1))) else { return };
+        tab.original_structure = Some(structure.clone());
+        tab.structure = Some(structure);
+        tab.history.clear();
+        tab.interaction.selected.clear();
+        tab.invalidate_derived();
+        tab.trajectory = had_traj.then(|| Rc::new(traj));
+        tab.style_generic_species();
+        tab.set_topology(topo);
+    }
+    let s = st_rc.borrow();
+    match summary {
+        Some((n_mol, n_bonds)) => console::log_info(&molecules_message(name, n_mol, n_bonds, s.tabs.get(tab_index))),
+        None => console::log_warn(&format!("{name} gives no molecules or bonds")),
+    }
+    drop(s);
+    if let (Some(nb), Some(ab)) = (ctx.notebook.upgrade(), ctx.atom_box.upgrade()) {
+        crate::panels::sidebar::refresh_atom_list(&ab, st_rc.clone(), &nb);
+        if let Some(da) = crate::ui::get_active_drawing_area(&nb) {
+            da.queue_draw();
+        }
+    }
+}
+
+/// What a file's topology gave, and where to change the molecular view.
+fn molecules_message(filename: &str, n_mol: u32, n_bonds: usize, tab: Option<&crate::state::TabState>) -> String {
+    use crate::state::MolRepr;
+    let shown = match tab.map(|t| t.molecular.repr) {
+        Some(MolRepr::Backbone) => "showing chains as tubes; ",
+        Some(MolRepr::Lines) => "showing bonds as lines; ",
+        _ => "",
+    };
+    let bonds = if n_bonds > 0 {
+        format!("{n_bonds} bonds from the file")
+    } else {
+        "no bonds (put the LAMMPS data file beside the dump, or File \u{2192} Load LAMMPS Topology)".to_string()
+    };
+    format!(
+        "{filename}: {n_mol} molecule(s), {bonds}; molecules made whole across the box. {shown}change it under Molecules in the sidebar"
+    )
 }
 
 /// Put `structure` on screen: in the current tab if that is the empty
@@ -98,6 +246,7 @@ pub fn place_structure(
     structure: crate::model::Structure,
     trajectory: Option<Rc<crate::model::trajectory::Trajectory>>,
     frame: usize,
+    topology: Option<crate::model::topology::Topology>,
 ) -> Option<usize> {
     let st_rc = ctx.state.upgrade()?;
     let tab_index: usize;
@@ -137,6 +286,7 @@ pub fn place_structure(
         let tab = &mut s.tabs[tab_index];
         tab.trajectory = trajectory;
         tab.trajectory_frame = frame;
+        tab.set_topology(topology);
     }
 
     if let Some(nb) = ctx.notebook.upgrade() {
@@ -206,6 +356,8 @@ pub fn setup(
         app.add_action(&action);
     }
 
+    let topo_handles = sidebar_handles.clone();
+
     // --- OPEN ACTION ---
     let open_action = gtk4::gio::SimpleAction::new("open", None);
 
@@ -264,13 +416,17 @@ pub fn setup(
         filter_struct.add_pattern("*.dump");
         filter_struct.add_pattern("*.lammpstrj");
         filter_struct.add_pattern("*.dat");
+        filter_struct.add_pattern("*.data");
+        filter_struct.add_pattern("*.lmp");
+        filter_struct.add_pattern("*.lammps");
+        filter_struct.add_pattern("data.*");
         dialog.add_filter(&filter_struct);
 
         let f_lmp = FileFilter::new();
-        f_lmp.set_name(Some("LAMMPS dump (*.dump, *.lammpstrj, *.dat)"));
-        f_lmp.add_pattern("*.dump");
-        f_lmp.add_pattern("*.lammpstrj");
-        f_lmp.add_pattern("*.dat");
+        f_lmp.set_name(Some("LAMMPS dump or data file (*.dump, *.lammpstrj, *.data, *.lmp, *.dat)"));
+        for p in LAMMPS_PATTERNS {
+            f_lmp.add_pattern(p);
+        }
         dialog.add_filter(&f_lmp);
 
         let f_cif = FileFilter::new();
@@ -364,6 +520,49 @@ pub fn setup(
         crate::utils::file_chooser::show(&dialog);
     });
     app.add_action(&open_action);
+
+    // --- LOAD LAMMPS TOPOLOGY ---
+    // Elements, molecules and bonds for the current tab from a LAMMPS data
+    // file, when it was not found beside the dump.
+    let topo_action = gtk4::gio::SimpleAction::new("load_topology", None);
+    let topo_ctx = OpenContext {
+        state: Rc::downgrade(&state),
+        notebook: notebook.downgrade(),
+        atom_box: atom_list_box.downgrade(),
+        window: window.downgrade(),
+        handles: topo_handles,
+    };
+    topo_action.connect_activate(move |_, _| {
+        let Some(win) = topo_ctx.window.upgrade() else { return };
+        let dialog = FileChooserNative::new(
+            Some("Load LAMMPS Topology (data file)"),
+            Some(&win),
+            FileChooserAction::Open,
+            Some("Load"),
+            Some("Cancel"),
+        );
+        let f = FileFilter::new();
+        f.set_name(Some("LAMMPS data file (*.data, *.lmp, *.lammps, *.dat, data.*)"));
+        for p in ["*.data", "*.lmp", "*.lammps", "*.dat", "data.*"] {
+            f.add_pattern(p);
+        }
+        dialog.add_filter(&f);
+        let any = FileFilter::new();
+        any.set_name(Some("All Files"));
+        any.add_pattern("*");
+        dialog.add_filter(&any);
+        let ctx = topo_ctx.clone();
+        dialog.connect_response(move |d, response| {
+            if response == ResponseType::Accept {
+                if let Some(path) = d.file().and_then(|f| f.path()) {
+                    load_topology(&ctx, &path.to_string_lossy());
+                }
+            }
+            d.destroy();
+        });
+        crate::utils::file_chooser::show(&dialog);
+    });
+    app.add_action(&topo_action);
 
     // --- SAVE AS ---
     let act_save = gtk4::gio::SimpleAction::new("save_as", None);

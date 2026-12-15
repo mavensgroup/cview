@@ -4,6 +4,7 @@
 use crate::config::{Config, RenderStyle};
 use crate::model::miller::MillerPlane;
 use crate::model::structure::Structure;
+use crate::model::topology::is_hydrogen;
 use crate::physics::analysis::{
     interstitial::InterstitialSite, kpath::KPathResult, voids::VoidResult,
 };
@@ -197,6 +198,8 @@ pub struct Snapshot {
     /// What the edit was called ("Supercell", "Deleted 2 atom(s)").
     pub op: String,
     pub edit: Edit,
+    /// The tab's topology at the time (an edit that reindexes atoms drops it).
+    pub topology: Option<std::sync::Arc<crate::model::topology::Topology>>,
 }
 
 /// Undo and redo for one tab's structure. Every edit is recorded through
@@ -234,6 +237,41 @@ impl History {
         !self.redo.is_empty()
     }
 }
+
+/// How a molecular system (one with a `Topology`) is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MolRepr {
+    /// Ball and stick, as for any structure.
+    Atoms,
+    /// Bonds as thin lines in the colours of their atoms; unbonded atoms
+    /// as dots.
+    Lines,
+    /// A tube along each chain's backbone; molecules too small for one are
+    /// drawn as lines.
+    Backbone,
+}
+
+/// Per-tab display options for a molecular system. Not saved.
+#[derive(Clone, Debug)]
+pub struct MolecularView {
+    pub repr: MolRepr,
+    /// Colour atoms, lines and tubes by molecule rather than element.
+    pub color_by_molecule: bool,
+    pub hide_hydrogen: bool,
+}
+
+impl Default for MolecularView {
+    fn default() -> Self {
+        Self { repr: MolRepr::Atoms, color_by_molecule: false, hide_hydrogen: false }
+    }
+}
+
+/// Atom indices along each chain's backbone.
+pub type Backbones = std::rc::Rc<Vec<Vec<u32>>>;
+
+/// Backbones need at least this many heavy atoms; smaller molecules
+/// (water, ions, small solvents) get none.
+pub const MIN_BACKBONE_ATOMS: usize = 6;
 
 /// Interstitial sites found for one candidate ion, ready to draw.
 ///
@@ -280,6 +318,16 @@ pub struct TabState {
     pub bond_overrides: HashMap<(String, String), crate::model::bonds::BondRule>,
     /// Undo/redo of structure edits. Written only by `commit`, `undo`, `redo`.
     pub history: History,
+    /// Molecules and bonds from the file (LAMMPS). Read it through
+    /// `topology()`, which ignores it once the atoms no longer match.
+    pub topology: Option<std::sync::Arc<crate::model::topology::Topology>>,
+    /// How the molecules are drawn, when there is a topology.
+    pub molecular: MolecularView,
+    /// Full path of the file the tab was opened from (None for a structure
+    /// built in the app). Post-process windows look for output files beside it.
+    pub source_path: Option<std::path::PathBuf>,
+    /// Backbone paths, keyed by the topology and which atoms are hydrogen.
+    backbones: std::cell::RefCell<Option<(u64, Backbones)>>,
     /// The grid of an OVF mesh structure, with the fingerprint of the
     /// positions it was found from: checked on use, so no edit or load path
     /// has to remember to clear it.
@@ -308,7 +356,90 @@ impl TabState {
             bond_overrides: HashMap::new(),
             history: History::default(),
             mesh_grid: Default::default(),
+            topology: None,
+            molecular: MolecularView::default(),
+            source_path: None,
+            backbones: Default::default(),
         }
+    }
+
+    /// The molecular topology, while it still describes the structure's
+    /// atoms (same count; edits that reorder atoms drop it in `commit`).
+    pub fn topology(&self) -> Option<&crate::model::topology::Topology> {
+        let t = self.topology.as_deref()?;
+        let n = self.structure.as_ref()?.atoms.len();
+        (t.n_atoms() == n).then_some(t)
+    }
+
+    /// The topology's bonds, when it has any: they replace the bond rules.
+    pub fn explicit_bonds(&self) -> Option<&[[u32; 2]]> {
+        self.topology().filter(|t| t.has_bonds()).map(|t| t.bonds.as_slice())
+    }
+
+    /// Molecule colour of atom `index`, when colouring by molecule.
+    pub fn molecule_color(&self, index: usize) -> Option<(f64, f64, f64)> {
+        if !self.molecular.color_by_molecule {
+            return None;
+        }
+        let id = *self.topology()?.molecule.get(index)?;
+        crate::model::topology::molecule_color(id)
+    }
+
+    /// Whether atom `index` is left out of the main view (hidden hydrogen).
+    pub fn atom_hidden(&self, index: usize) -> bool {
+        self.molecular.hide_hydrogen
+            && self.topology().is_some()
+            && self.structure.as_ref().and_then(|s| s.atoms.get(index)).is_some_and(|a| is_hydrogen(&a.element))
+    }
+
+    /// Backbone of every chain (atom indices along it). Cached.
+    pub fn backbones(&self) -> Backbones {
+        use std::hash::{Hash, Hasher};
+        let (Some(t), Some(s)) = (self.topology(), self.structure.as_ref()) else {
+            return Default::default();
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (t as *const _ as usize).hash(&mut h);
+        t.bonds.len().hash(&mut h);
+        for a in &s.atoms {
+            is_hydrogen(&a.element).hash(&mut h);
+        }
+        let key = h.finish();
+        let mut cache = self.backbones.borrow_mut();
+        if let Some((k, b)) = cache.as_ref() {
+            if *k == key {
+                return b.clone();
+            }
+        }
+        let b = std::rc::Rc::new(t.backbones(|k| is_hydrogen(&s.atoms[k].element), MIN_BACKBONE_ATOMS));
+        *cache = Some((key, b.clone()));
+        b
+    }
+
+    /// Set the topology that came with the file and pick a sensible view:
+    /// bonds from the file, no periodic images, chains as tubes and colour
+    /// by molecule for large systems.
+    pub fn set_topology(&mut self, topology: Option<crate::model::topology::Topology>) {
+        self.topology = topology.map(std::sync::Arc::new);
+        self.backbones.borrow_mut().take();
+        let Some(t) = self.topology() else { return };
+        let (bonded, many) = (t.has_bonds(), t.n_molecules > 1);
+        let n = t.n_atoms();
+        let has_chains = bonded && !self.backbones().is_empty();
+        self.molecular = MolecularView {
+            repr: match (n > 2000, has_chains, bonded) {
+                (false, _, _) => MolRepr::Atoms,
+                (true, true, _) => MolRepr::Backbone,
+                (true, false, true) => MolRepr::Lines,
+                (true, false, false) => MolRepr::Atoms,
+            },
+            color_by_molecule: many,
+            hide_hydrogen: false,
+        };
+        if bonded {
+            self.view.show_bonds = true;
+        }
+        self.view.show_full_unit_cell = false;
     }
 
     /// The grid of the structure, when it is an OVF magnetization mesh.
@@ -349,7 +480,11 @@ impl TabState {
                     op
                 ));
             }
-            self.history.record(Snapshot { structure: old, op: op.to_string(), edit });
+            self.history.record(Snapshot { structure: old, op: op.to_string(), edit, topology: self.topology.clone() });
+        }
+        if edit == Edit::Reindexed {
+            // Atom indices no longer match the bonds.
+            self.topology = None;
         }
         crate::utils::console::structure_changed(op, &new);
         self.structure = Some(new);
@@ -359,9 +494,10 @@ impl TabState {
     /// Step back one edit. Returns false when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
         let Some(snap) = self.history.undo.pop() else { return false };
-        let Snapshot { structure, op, edit } = snap;
+        let Snapshot { structure, op, edit, topology } = snap;
+        let cur_topology = std::mem::replace(&mut self.topology, topology);
         if let Some(cur) = self.structure.replace(structure) {
-            self.history.redo.push(Snapshot { structure: cur, op: op.clone(), edit });
+            self.history.redo.push(Snapshot { structure: cur, op: op.clone(), edit, topology: cur_topology });
         }
         if let Some(s) = &self.structure {
             crate::utils::console::structure_changed(&format!("Undo: {}", op), s);
@@ -373,10 +509,11 @@ impl TabState {
     /// Re-apply the last undone edit. Returns false when there is none.
     pub fn redo(&mut self) -> bool {
         let Some(snap) = self.history.redo.pop() else { return false };
-        let Snapshot { structure, op, edit } = snap;
+        let Snapshot { structure, op, edit, topology } = snap;
+        let cur_topology = std::mem::replace(&mut self.topology, topology);
         if let Some(cur) = self.structure.replace(structure) {
             // Not `record`: that would clear the rest of the redo stack.
-            self.history.undo.push(Snapshot { structure: cur, op: op.clone(), edit });
+            self.history.undo.push(Snapshot { structure: cur, op: op.clone(), edit, topology: cur_topology });
         }
         if let Some(s) = &self.structure {
             crate::utils::console::structure_changed(&format!("Redo: {}", op), s);

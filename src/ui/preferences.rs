@@ -571,12 +571,110 @@ fn build_polyhedra_tab(state: Rc<RefCell<AppState>>, da: gtk::DrawingArea) -> gt
     vbox
 }
 
+/// The matplotlib style plots use: a spec as `plt.style.use` takes it,
+/// typed, picked from the known styles, or a file.
+fn plot_style_section(state: Rc<RefCell<AppState>>) -> gtk::Box {
+    use crate::rendering::mpl_style;
+    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let heading = gtk::Label::new(Some("Plot Style"));
+    heading.add_css_class("title-4");
+    heading.set_halign(gtk::Align::Start);
+    vbox.append(&heading);
+    let stylelib = mpl_style::user_stylelib()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "~/.config/matplotlib/stylelib".into());
+    let note = gtk::Label::new(Some(&format!(
+        "Plots follow a matplotlib style, named as in plt.style.use: default, seaborn-v0_8, science, \
+         nature (SciencePlots), a style in {stylelib}, or a .mplstyle file. Separate several with commas \
+         to combine them, as in \"science, nature\". Figure size, fonts, lines, ticks and colours all come \
+         from the style. Used by Density of States."
+    )));
+    note.set_halign(gtk::Align::Start);
+    note.add_css_class("dim-label");
+    note.set_wrap(true);
+    note.set_xalign(0.0);
+    vbox.append(&note);
+
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let entry = gtk::Entry::new();
+    entry.set_text(&state.borrow().config.plot_style);
+    entry.set_hexpand(true);
+    let items = mpl_style::available();
+    let mut labels: Vec<&str> = vec!["Choose\u{2026}"];
+    labels.extend(items.iter().map(|(_, l)| l.as_str()));
+    let pick = gtk::DropDown::from_strings(&labels);
+    let browse = gtk::Button::with_label("File\u{2026}");
+    row.append(&entry);
+    row.append(&pick);
+    row.append(&browse);
+    vbox.append(&row);
+
+    {
+        let state = state.clone();
+        entry.connect_changed(move |e| {
+            let spec = e.text().trim().to_string();
+            if spec.is_empty() {
+                return;
+            }
+            let mut st = state.borrow_mut();
+            st.config.plot_style = spec;
+            st.save_config();
+        });
+    }
+    {
+        let entry = entry.downgrade();
+        pick.connect_selected_notify(move |dd| {
+            let k = dd.selected() as usize;
+            if k == 0 {
+                return;
+            }
+            if let (Some(e), Some((spec, _))) = (entry.upgrade(), items.get(k - 1)) {
+                e.set_text(spec);
+            }
+            dd.set_selected(0);
+        });
+    }
+    {
+        let entry = entry.downgrade();
+        browse.connect_clicked(move |b| {
+            let parent = b.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+            let native = gtk::FileChooserNative::new(
+                Some("Matplotlib Style File"),
+                parent.as_ref(),
+                gtk::FileChooserAction::Open,
+                Some("Use"),
+                Some("Cancel"),
+            );
+            let f = gtk::FileFilter::new();
+            f.set_name(Some("Matplotlib style (*.mplstyle)"));
+            f.add_pattern("*.mplstyle");
+            native.add_filter(&f);
+            if let Some(dir) = mpl_style::user_stylelib() {
+                native.set_current_folder(Some(&gtk::gio::File::for_path(dir))).ok();
+            }
+            let entry = entry.clone();
+            native.connect_response(move |d, resp| {
+                if resp == gtk::ResponseType::Accept {
+                    if let (Some(e), Some(p)) = (entry.upgrade(), d.file().and_then(|f| f.path())) {
+                        e.set_text(&p.display().to_string());
+                    }
+                }
+            });
+            crate::utils::file_chooser::show(&native);
+        });
+    }
+    vbox
+}
+
 fn build_export_plot_tab(state: Rc<RefCell<AppState>>) -> gtk::Box {
     let vbox = gtk::Box::new(gtk::Orientation::Vertical, 12);
     vbox.set_margin_top(20);
     vbox.set_margin_bottom(20);
     vbox.set_margin_start(20);
     vbox.set_margin_end(20);
+
+    vbox.append(&plot_style_section(state.clone()));
+    vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
     let heading = gtk::Label::new(Some("Charge Density Export Defaults"));
     heading.add_css_class("title-4");

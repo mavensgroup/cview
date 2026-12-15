@@ -9,7 +9,8 @@
 // Positions may be wrapped (`x`), scaled (`xs`), unwrapped (`xu`) or scaled
 // unwrapped (`xsu`); boxes may be orthogonal, restricted triclinic or the
 // general `abc origin` form. Species come from an `element` column, else from
-// a `mass` column, else are named `Type n`.
+// a `mass` column, else are named `Type n` (a LAMMPS data file beside the dump
+// can name them: `lammps_data`). A `mol` column gives molecule IDs.
 
 use crate::model::trajectory::{Frame, Trajectory};
 use crate::model::{Atom, Structure};
@@ -96,6 +97,7 @@ fn parse_box(item: &str, lines: &mut impl Iterator<Item = io::Result<String>>) -
 #[derive(Clone, Copy, PartialEq)]
 enum Col {
     Id,
+    Mol,
     Type,
     Element,
     Mass,
@@ -115,6 +117,7 @@ fn classify(name: &str) -> Col {
     };
     match name {
         "id" => return Col::Id,
+        "mol" => return Col::Mol,
         "type" => return Col::Type,
         "element" => return Col::Element,
         "mass" => return Col::Mass,
@@ -133,24 +136,40 @@ fn classify(name: &str) -> Col {
 
 /// Read the first frame of a dump as a `Structure`.
 pub fn parse(path: &str) -> io::Result<Structure> {
-    let t = read_frames(path, Some(1))?;
+    let (t, _) = read_frames(path, Some(1))?;
     t.structure_at(0).ok_or_else(|| bad("no ITEM: ATOMS section in LAMMPS dump"))
 }
 
 /// Read every frame of a dump.
 pub fn parse_trajectory(path: &str) -> io::Result<Trajectory> {
+    read_frames(path, None).map(|(t, _)| t)
+}
+
+/// What the first frame of a dump says about its atoms besides positions,
+/// in the order of `Trajectory::species` (sorted by atom ID).
+#[derive(Clone, Debug, Default)]
+pub struct AtomInfo {
+    /// Atom IDs, when the dump has an `id` column.
+    pub ids: Option<Vec<i64>>,
+    /// Molecule IDs, when the dump has a `mol` column.
+    pub mol: Option<Vec<i64>>,
+}
+
+/// Every frame of a dump, and the first frame's atom and molecule IDs.
+pub fn parse_with_info(path: &str) -> io::Result<(Trajectory, AtomInfo)> {
     read_frames(path, None)
 }
 
 /// Read up to `limit` frames. A frame cut short at the end of the file (a
 /// simulation still writing) ends the read without an error, as does a frame
 /// whose atoms differ from the first one.
-fn read_frames(path: &str, limit: Option<usize>) -> io::Result<Trajectory> {
+fn read_frames(path: &str, limit: Option<usize>) -> io::Result<(Trajectory, AtomInfo)> {
     let mut lines = BufReader::with_capacity(1 << 20, File::open(path)?).lines();
     let mut n_atoms = None;
     let mut bx = None;
     let mut step = 0i64;
     let mut traj: Option<Trajectory> = None;
+    let mut info = AtomInfo::default();
     let have = |t: &Option<Trajectory>| t.as_ref().map_or(0, |t| t.len());
 
     while let Some(line) = lines.next() {
@@ -196,7 +215,7 @@ fn read_frames(path: &str, limit: Option<usize>) -> io::Result<Trajectory> {
             let n = n_atoms.ok_or_else(|| bad("ATOMS before NUMBER OF ATOMS"))?;
             let b = bx.as_ref().ok_or_else(|| bad("ATOMS before BOX BOUNDS"))?;
             let roles: Vec<Col> = cols.split_whitespace().map(classify).collect();
-            let s = or_stop!(read_atoms(&mut lines, &roles, n, b, step));
+            let (s, frame_info) = or_stop!(read_atoms(&mut lines, &roles, n, b, step));
             let frame = Frame {
                 lattice: s.lattice,
                 positions: std::sync::Arc::new(s.atoms.iter().map(|a| a.position).collect()),
@@ -208,6 +227,7 @@ fn read_frames(path: &str, limit: Option<usize>) -> io::Result<Trajectory> {
             };
             match traj.as_mut() {
                 None => {
+                    info = frame_info;
                     traj = Some(Trajectory {
                         species: s.atoms.into_iter().map(|a| a.element).collect(),
                         frames: vec![frame],
@@ -233,7 +253,8 @@ fn read_frames(path: &str, limit: Option<usize>) -> io::Result<Trajectory> {
             return Err(bad(format!("unsupported dump section 'ITEM: {item}'")));
         }
     }
-    traj.ok_or_else(|| bad("no ITEM: ATOMS section in LAMMPS dump"))
+    let traj = traj.ok_or_else(|| bad("no ITEM: ATOMS section in LAMMPS dump"))?;
+    Ok((traj, info))
 }
 
 fn read_atoms(
@@ -242,7 +263,7 @@ fn read_atoms(
     n: usize,
     bx: &Boxed,
     step: i64,
-) -> io::Result<Structure> {
+) -> io::Result<(Structure, AtomInfo)> {
     let has = |f: fn(&Col) -> bool| roles.iter().any(f);
     if !has(|c| matches!(c, Col::Wrapped(_) | Col::Scaled(_) | Col::Unwrapped(_) | Col::ScaledUnwrapped(_))) {
         return Err(bad("dump has no position columns (x y z / xs ys zs / xu yu zu)"));
@@ -250,6 +271,7 @@ fn read_atoms(
     let only_unwrapped = !has(|c| matches!(c, Col::Wrapped(_) | Col::Scaled(_)));
 
     let mut ids = Vec::with_capacity(n);
+    let mut mols = Vec::new();
     let mut types = Vec::with_capacity(n);
     let mut elements = Vec::new();
     let mut masses = Vec::new();
@@ -265,6 +287,7 @@ fn read_atoms(
             let num = || tok.parse::<f64>().map_err(|_| bad(format!("bad number '{tok}'")));
             match *role {
                 Col::Id => ids.push(tok.parse::<i64>().map_err(|_| bad("bad atom id"))?),
+                Col::Mol => mols.push(tok.parse::<i64>().map_err(|_| bad(format!("bad molecule id '{tok}'")))?),
                 Col::Type => types.push(tok.to_string()),
                 Col::Element => elements.push(tok.to_string()),
                 Col::Mass => masses.push(num()?),
@@ -339,16 +362,23 @@ fn read_atoms(
         })
         .collect();
 
-    Ok(Structure {
-        lattice: bx.cell,
-        atoms,
-        formula: format!("LAMMPS step {step}"),
-        is_periodic: bx.periodic,
-    })
+    let info = AtomInfo {
+        ids: (ids.len() == n).then(|| order.iter().map(|&k| ids[k]).collect()),
+        mol: (mols.len() == n).then(|| order.iter().map(|&k| mols[k]).collect()),
+    };
+    Ok((
+        Structure {
+            lattice: bx.cell,
+            atoms,
+            formula: format!("LAMMPS step {step}"),
+            is_periodic: bx.periodic,
+        },
+        info,
+    ))
 }
 
 /// Element whose standard atomic weight is within 3% of `mass`.
-fn element_from_mass(mass: f64) -> Option<&'static str> {
+pub fn element_from_mass(mass: f64) -> Option<&'static str> {
     const W: [(&str, f64); 54] = [
         ("H", 1.008), ("He", 4.0026), ("Li", 6.94), ("Be", 9.0122), ("B", 10.81), ("C", 12.011),
         ("N", 14.007), ("O", 15.999), ("F", 18.998), ("Ne", 20.18), ("Na", 22.99), ("Mg", 24.305),

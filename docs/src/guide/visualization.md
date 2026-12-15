@@ -18,14 +18,15 @@ CView automatically detects the file type based on extension and content. You ca
 | **VASP** | `POSCAR`, `CONTCAR`, `.vasp` | Standard VASP structure inputs and outputs. Magnetic moments are read from an `INCAR` or `OUTCAR` in the same folder. |
 | **VASP run** | `vasprun.xml` (any name; recognised by content) | Every ionic step of a relaxation or MD run, with its energy and largest force, and its magnetic moments. |
 | **Quantum Espresso** | `.in`, `.out`, `.pwi`, `.qe` | Inputs, and every geometry of a relax, vc-relax or MD output (starting with the input structure), with energies, forces and magnetic moments. |
-| **LAMMPS** | `.dump`, `.lammpstrj`, `.dat`, any name starting with `ITEM: TIMESTEP` | Text dumps: wrapped, scaled or unwrapped positions; orthogonal or triclinic boxes; every frame. Species come from an `element` or `mass` column, otherwise atoms are shown as `Type n`. |
+| **LAMMPS** | `.dump`, `.lammpstrj`, `.dat`, any name starting with `ITEM: TIMESTEP` | Text dumps: wrapped, scaled or unwrapped positions; orthogonal or triclinic boxes; every frame. Species come from an `element` or `mass` column, else from a data file beside the dump, otherwise atoms are shown as `Type n`. A `mol` column is read. See [Molecular systems](#molecular-systems-lammps). |
+| **LAMMPS data** | `.data`, `.lmp`, `.lammps`, `.dat`, `data.*` (recognised by content) | `read_data` files: box, atoms (styles atomic, charge, bond, angle, molecular, full; image flags applied), masses (giving the elements) and bonds. Coefficients, angles, dihedrals and impropers are skipped. |
 | **SPR-KKR** | `.pot`, `.pot_new`, `.sys` | Munich SPR-KKR potential and system files. Chemical disorder (CPA sites with several occupants) is read as mixed sites and written back as CPA sites. Reading needs nothing extra (`.pot`, `.pot_new`, `.pot_out`). Writing uses CView's own writer by default; set the environment variable `CVIEW_PYTHON` to a Python that has ase2sprkkr to write with ase2sprkkr instead — an optional improvement, never a requirement (see [Building Structures](building.md#exporting-a-disordered-alloy-to-spr-kkr)). |
 | **XYZ** | `.xyz` | Cartesian coordinates (Standard and Extended XYZ, including a `magmoms` column). |
 | **OVF** | `.ovf`, `.omf`, `.ohf` | Magnetization textures from mumax3, OOMMF and Spirit (OVF 1.0 and 2.0, text or binary), one arrow per mesh cell. See [Magnetism](magnetism.md#ovf-files-mumax3-oommf-spirit). |
 | **PDB** | `.pdb`, `.ent` | Protein Data Bank records. Reads the `CRYST1` cell, `ATOM`/`HETATM` sites, occupancies and formal charges; the first `MODEL` only. Files without a real cell load as non-periodic molecules. |
 
 >[!NOTE]
->**Why LAMMPS, in a DFT-oriented tool?** A LAMMPS dump is, at its core, the same data CView already parses for every other trajectory: a box plus a per-atom coordinate list, one frame after another — structurally the same problem as an Extended XYZ trajectory or a QE `vc-relax` log, just with LAMMPS's own column layout. Reading it slots into the trajectory machinery built for `vasprun.xml`/QE/MD output rather than opening a new area of the code. CView does not run LAMMPS, does not know about force fields, and writes no LAMMPS input — it is a geometry viewer for a dump file someone already produced, exactly as it is for a VASP or QE run.
+>**Why LAMMPS, in a DFT-oriented tool?** A LAMMPS dump is, at its core, the same data CView already parses for every other trajectory: a box plus a per-atom coordinate list, one frame after another — structurally the same problem as an Extended XYZ trajectory or a QE `vc-relax` log, just with LAMMPS's own column layout. Reading it slots into the trajectory machinery built for `vasprun.xml`/QE/MD output rather than opening a new area of the code. CView does not run LAMMPS, reads no force-field parameters (only the bond list and masses of a data file), and writes no LAMMPS input — it is a geometry viewer for a dump file someone already produced, exactly as it is for a VASP or QE run.
 
 ### Trajectories (Relaxation and MD)
 
@@ -40,6 +41,29 @@ Files with several frames — `vasprun.xml`, Quantum Espresso relax/MD output, L
 * **Show in Main View** copies the current frame into the main window for measurements, analysis and vector export; **Undo** restores the previous structure.
 * **Save Image…** writes the 3D view as a PNG at twice the window's resolution, supersampled, with the colour legend.
 * A single OVF snapshot opens in the player too, without the transport controls, the plot or Show in Main View, for the tilted view and its Q and R readout.
+
+### Molecular systems (LAMMPS)
+
+A polymer melt or a solvated system of tens of thousands of atoms is unreadable as balls and sticks, and its bonds are not a matter of distance: the force field defines them. CView takes them from the LAMMPS **data file**:
+
+* **Opening a dump** looks in the same folder for a data file with the same number of atoms (`*.data`, `*.lmp`, `*.lammps`, `*.dat` or `data.*`; one with the dump's name wins, then the newest). Its masses name the elements of a dump that has only `type`, and its bonds are drawn instead of searching for neighbours. The System Log says which file was used. If the data file is elsewhere, use `File → Load LAMMPS Topology…` with the dump's tab open (this resets the tab's undo history, as opening a file does). The atom IDs must match the dump's.
+* **Opening a data file** on its own shows the system it describes.
+* **Molecules** are the bonded pieces of the system. The molecule ID column is used only when there are no bonds: files disagree on what it means (CHARMM-GUI writes the residue number there, the same in every chain).
+* **Whole molecules.** Positions in a dump are wrapped atom by atom, which cuts chains at the box faces. CView moves atoms by box vectors so that every molecule is whole, then each molecule so that its centre is in the box. With bonds this follows the bond graph; with only molecule IDs, neighbouring atoms in the file with the same ID. Every frame is treated the same way, so the Trajectory Player shows whole molecules too. Periodic images are not drawn.
+
+A tab with a topology has a **Molecules** group at the top of the element list in the sidebar:
+
+| Control | What it does |
+| :--- | :--- |
+| **Show: Atoms** | Ball and stick, with the file's bonds. |
+| **Show: Lines** | Bonds only, as thin lines in the colours of their two atoms; atoms without bonds (ions) as dots. The fastest view of a large system. |
+| **Show: Backbone tube** | A smooth tube along each chain: the longest path through its non-hydrogen atoms. Side groups are left out; molecules too small for a backbone (fewer than 6 heavy atoms: water, ions, small solvents) are drawn as lines. Tube thickness follows the bond radius under Appearance. |
+| **Colour by molecule** | One colour per molecule (64 colours, repeating), for atoms, lines and tubes. |
+| **Hide hydrogens** | Leaves hydrogens and their bonds out. |
+
+Systems above 2000 atoms open with chains as tubes (or lines when there are no chains) and colour by molecule. Picked atoms are ringed in the Lines and Backbone views.
+
+**What still means something.** Positions are in the dump's length unit (Å for `units real` and `metal`, σ for `lj`), so distances, angles and bond lengths measured in CView are real. The crystallographic analyses (symmetry, band path, XRD, bond valence, Bravais lattice, voids) assume a crystal: on an amorphous MD box their results say nothing. The Trajectory Player uses the file's bonds but draws balls and sticks only.
 
 ### Tab Management
 CView uses a tabbed interface to handle multiple structures simultaneously. The application employs a **smart loading strategy** to keep the workspace clean:
@@ -107,7 +131,7 @@ The **Sidebar** (right panel) is the primary control interface for customizing t
 1. **View Controls**: Camera orientation, rotation center
 2. **Appearance**: Atom size, bond thickness, colors
 3. **Bond Valence**: BVS-based coloring (see [BVS Guide](bvs.md))
-4. **Element Colors**: Per-element colour, transparency, and polyhedra controls
+4. **Element Colors**: Per-element colour, transparency, and polyhedra controls; for a LAMMPS system with a topology, the **Molecules** group comes first (see [Molecular systems](#molecular-systems-lammps))
 
 Under **Appearance**, a structure with magnetic moments also uses the **Magnetic Moments** group: show or hide the arrows, draw them without the atom spheres, set their length and choose how they are coloured. See [Magnetism](magnetism.md#showing-the-moments).
 

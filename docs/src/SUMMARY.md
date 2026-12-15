@@ -13,7 +13,11 @@
     - [Void & Intercalation](guide/voids.md)
     - [Miller Plane](guide/miller.md)
     - [Bond Valence Sum](guide/bvs.md)
+- [Post-processing](guide/postprocess.md)
     - [Charge Density](guide/charge_density.md)
+    - [Density of States](guide/dos.md)
+    - [Band Structure](guide/bands.md)
+    - [Bloch Spectral Function](guide/bsf.md)
 
 - [Building Structures](guide/building.md)
     - [Supercells](guide/supercells.md)

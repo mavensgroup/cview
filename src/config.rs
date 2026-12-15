@@ -118,6 +118,10 @@ pub struct ExportPlotSettings {
     pub default_colormap: usize,
 }
 
+fn d_plot_style() -> String {
+    crate::rendering::mpl_style::DEFAULT_SPEC.to_string()
+}
+
 fn d_font_axis() -> f64 {
     18.0
 }
@@ -363,6 +367,10 @@ pub struct Config {
     // ── EXPORT / PLOT — charge density export defaults ──
     #[serde(default)]
     pub export_plot: ExportPlotSettings,
+    /// Matplotlib style for plots (DOS now), as `plt.style.use` names it:
+    /// style names or `.mplstyle` paths, comma-separated.
+    #[serde(default = "d_plot_style")]
+    pub plot_style: String,
 
     // ── LEGACY — retained for backward-compat JSON deserialization only ──
     // These fields are NOT exposed in the Preferences UI.
@@ -442,6 +450,7 @@ impl Default for Config {
             default_bond_radius: 0.12,
 
             export_plot: ExportPlotSettings::default(),
+            plot_style: d_plot_style(),
 
             // Legacy — kept for serde compat
             auto_calc_bvs: false,

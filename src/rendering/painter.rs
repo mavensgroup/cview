@@ -12,7 +12,7 @@ use crate::physics::operations::miller_algo::MillerMath;
 use crate::rendering::occupancy::PartialSites;
 use crate::rendering::polyhedra;
 use crate::rendering::polyhedra_lighting;
-use crate::state::TabState;
+use crate::state::{MolRepr, TabState};
 use crate::utils::spatial_grid::SpatialGrid;
 use gtk4::cairo;
 use std::cmp::Ordering;
@@ -375,6 +375,95 @@ fn draw_poly_legend(cr: &cairo::Context, legend: &PolyLegend, background: (f64, 
 }
 
 // ============================================================================
+// BACKBONE TUBES
+// ============================================================================
+
+/// Tube radius as a multiple of the bond radius.
+const TUBE_RADIUS_PER_BOND: f64 = 2.5;
+/// Tube colour when not colouring by molecule.
+const TUBE_COLOR: (f64, f64, f64) = (0.42, 0.60, 0.82);
+/// Points added between backbone atoms to smooth the tube.
+const TUBE_SUBDIVISIONS: usize = 3;
+
+/// Catmull-Rom spline through `pts` (screen space; the projection is
+/// orthographic, so this is the projection of the 3D spline), `sub` pieces
+/// per interval.
+fn catmull_rom(pts: &[[f64; 3]], sub: usize) -> Vec<[f64; 3]> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity((n - 1) * sub + 1);
+    for i in 0..n - 1 {
+        let p0 = pts[i.saturating_sub(1)];
+        let (p1, p2) = (pts[i], pts[i + 1]);
+        let p3 = pts[(i + 2).min(n - 1)];
+        for s in 0..sub {
+            let t = s as f64 / sub as f64;
+            let (t2, t3) = (t * t, t * t * t);
+            out.push([0, 1, 2].map(|d| {
+                0.5 * (2.0 * p1[d]
+                    + (p2[d] - p0[d]) * t
+                    + (2.0 * p0[d] - 5.0 * p1[d] + 4.0 * p2[d] - p3[d]) * t2
+                    + (3.0 * p1[d] - p0[d] - 3.0 * p2[d] + p3[d]) * t3)
+            }));
+        }
+    }
+    out.push(pts[n - 1]);
+    out
+}
+
+/// One piece of a backbone tube: the spline through one backbone bond.
+struct TubePiece {
+    /// Spline points. Except at the chain's start, the first is the point
+    /// before the bond: the piece overlaps its predecessor there, exactly
+    /// on top of it, so no gap opens on the outside of a bend.
+    pts: Vec<[f64; 3]>,
+    /// Mean depth, for the back-to-front sort.
+    depth: f64,
+    rgb: (f64, f64, f64),
+    /// Round ends where the chain starts and stops.
+    start_cap: bool,
+    end_cap: bool,
+}
+
+/// A tube piece, shaded like a cylinder by concentric strokes: dark and
+/// wide outside, lighter and narrower towards the middle. The shading
+/// depends only on the distance from the centre line, so overlapping pieces
+/// and bends match exactly. Ends where pieces meet are flat (cut across the
+/// tube, hidden by the overlap); the chain's ends are round.
+fn draw_tube_piece(cr: &cairo::Context, t: &TubePiece, r: f64, roughness: f64) {
+    let (Some(first), Some(last)) = (t.pts.first(), t.pts.last()) else { return };
+    let (cr_, cg, cb) = t.rgb;
+    let bands = (r / 1.2).round().clamp(3.0, 8.0) as usize;
+    let spec = 0.4 * (1.0 - 0.6 * roughness);
+    cr.set_line_join(cairo::LineJoin::Round);
+    for k in 0..bands {
+        // Outer edge of this band, and the shade just inside it.
+        let u = 1.0 - k as f64 / bands as f64;
+        let inner = (u - 0.5 / bands as f64).max(0.0);
+        let lambert = 0.42 + 0.58 * (1.0 - inner * inner).sqrt();
+        let shine = spec * (1.0 - inner).powi(3);
+        let c = |x: f64| (x * lambert + (1.0 - x * lambert) * shine).min(1.0);
+        cr.set_source_rgb(c(cr_), c(cg), c(cb));
+        cr.set_line_width(2.0 * r * u);
+        cr.set_line_cap(cairo::LineCap::Butt);
+        cr.move_to(first[0], first[1]);
+        for p in &t.pts[1..] {
+            cr.line_to(p[0], p[1]);
+        }
+        cr.stroke().ok();
+        // Chain ends: a round dot of the band's width (a zero-length stroke
+        // with round caps).
+        cr.set_line_cap(cairo::LineCap::Round);
+        for (cap, p) in [(t.start_cap, first), (t.end_cap, last)] {
+            if cap {
+                cr.move_to(p[0], p[1]);
+                cr.line_to(p[0], p[1]);
+            }
+        }
+        cr.stroke().ok();
+    }
+}
+
+// ============================================================================
 // MAIN STRUCTURE DRAWING
 // ============================================================================
 pub fn draw_structure(
@@ -402,6 +491,18 @@ pub fn draw_structure(
         .map(PartialSites::build)
         .unwrap_or_default();
 
+    // A molecular system (LAMMPS with a topology) can be drawn as lines or
+    // backbone tubes instead of balls and sticks, and hide its hydrogens.
+    let molecular = tab.topology().is_some();
+    let repr = if molecular { tab.molecular.repr } else { MolRepr::Atoms };
+    let n_base = tab.structure.as_ref().map_or(0, |s| s.atoms.len());
+    let hidden_atom: Vec<bool> = if molecular && tab.molecular.hide_hydrogen {
+        (0..n_base).map(|k| tab.atom_hidden(k)).collect()
+    } else {
+        Vec::new()
+    };
+    let hidden = |k: usize| sites.is_hidden(k) || hidden_atom.get(k).copied().unwrap_or(false);
+
     // Separate lists for depth-sorted rendering
     let mut render_atoms: Vec<(usize, &RenderAtom)> = Vec::with_capacity(atoms.len());
     let mut render_bonds: Vec<RenderBond> = Vec::with_capacity(atoms.len() * 2);
@@ -409,40 +510,60 @@ pub fn draw_structure(
     // ========================================================================
     // STEP 1: Collect Atoms (skip coord-only ghosts and invisible ghosts)
     // ========================================================================
-    for (idx, atom) in atoms.iter().enumerate() {
-        if atom.is_coord_only {
-            continue;
+    let drawn = |atom: &RenderAtom| !atom.is_coord_only && !(atom.is_ghost && !show_ghosts) && !hidden(atom.original_index);
+    if repr == MolRepr::Atoms {
+        for (idx, atom) in atoms.iter().enumerate() {
+            if drawn(atom) {
+                render_atoms.push((idx, atom));
+            }
         }
-        if atom.is_ghost && !show_ghosts {
-            continue;
-        }
-        if sites.is_hidden(atom.original_index) {
-            continue;
-        }
-        render_atoms.push((idx, atom));
     }
 
     // ========================================================================
-    // STEP 2: Collect Bonds (skip bonds involving coord-only or hidden ghosts)
+    // STEP 2: Collect Bonds (pairs of indices into `atoms`)
     //
-    // Uses a spatial grid to avoid the O(N²) nested scan. Grid cell size =
-    // the longest bond any rule allows, so each query visits a 3×3×3 block.
-    // Atoms filtered out at grid build time are never returned as neighbors,
-    // so the inner loop doesn't need to re-check is_coord_only / is_ghost.
+    // From the file's topology when it has bonds (classical MD: bonds are
+    // defined, not judged by distance). Otherwise a spatial grid search
+    // against the bond rules: grid cell size = the longest bond any rule
+    // allows, so each query visits a 3×3×3 block. Atoms filtered out at grid
+    // build time are never returned as neighbours.
     // ========================================================================
-    if tab.view.show_bonds && bonds.max_length() > 0.0 {
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let want_pairs = tab.view.show_bonds || repr != MolRepr::Atoms;
+    if let (true, Some(explicit)) = (want_pairs, tab.explicit_bonds()) {
+        // Molecules are whole, so a bond is short; one spanning half the box
+        // joins atoms that could not be brought together.
+        let limit = tab
+            .structure
+            .as_ref()
+            .map(|s| 0.5 * s.lattice.iter().map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()).fold(f64::MAX, f64::min))
+            .filter(|l| l.is_finite() && *l > 0.0)
+            .unwrap_or(f64::MAX);
+        let mut slot = vec![usize::MAX; n_base];
+        for (idx, a) in atoms.iter().enumerate() {
+            if !a.is_ghost && a.original_index < n_base {
+                slot[a.original_index] = idx;
+            }
+        }
+        for &[i, j] in explicit {
+            let (Some(&a), Some(&b)) = (slot.get(i as usize), slot.get(j as usize)) else { continue };
+            if a == usize::MAX || b == usize::MAX || hidden(i as usize) || hidden(j as usize) {
+                continue;
+            }
+            let (p, q) = (atoms[a].cart_pos, atoms[b].cart_pos);
+            let d2 = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>();
+            if d2 < limit * limit {
+                pairs.push((a, b));
+            }
+        }
+    } else if want_pairs && bonds.max_length() > 0.0 {
         let max_bond_dist = bonds.max_length();
 
-        let grid = SpatialGrid::build(atoms, max_bond_dist, |a| {
-            !a.is_coord_only && !(a.is_ghost && !show_ghosts) && !sites.is_hidden(a.original_index)
-        });
+        let grid = SpatialGrid::build(atoms, max_bond_dist, |a| drawn(a));
         let mut neighbors: Vec<usize> = Vec::with_capacity(64);
 
         for (i, r1) in atoms.iter().enumerate() {
-            if r1.is_coord_only
-                || (r1.is_ghost && !show_ghosts)
-                || sites.is_hidden(r1.original_index)
-            {
+            if !drawn(r1) {
                 continue;
             }
             neighbors.clear();
@@ -454,54 +575,38 @@ pub fn draw_structure(
                     continue;
                 }
                 let r2 = &atoms[j];
-                // Grid filter already excluded coord_only and hidden ghosts.
-
-                // Calculate CARTESIAN distance
                 let dx = r2.cart_pos[0] - r1.cart_pos[0];
                 let dy = r2.cart_pos[1] - r1.cart_pos[1];
                 let dz = r2.cart_pos[2] - r1.cart_pos[2];
                 let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-
                 if bonds.bonded(&r1.element, &r2.element, dist) {
-                    let raw_r1 = tab.base_radius(&r1.element);
-                    let raw_r2 = tab.base_radius(&r2.element);
-
-                    let mult1 = tab.override_radius_scale(r1.original_index);
-                    let mult2 = tab.override_radius_scale(r2.original_index);
-                    let r1_px = raw_r1 * tab.style.atom_scale * mult1 * scale;
-                    let r2_px = raw_r2 * tab.style.atom_scale * mult2 * scale;
-
-                    let v_x = r2.screen_pos[0] - r1.screen_pos[0];
-                    let v_y = r2.screen_pos[1] - r1.screen_pos[1];
-                    let v_z = r2.screen_pos[2] - r1.screen_pos[2];
-                    let full_screen_dist = (v_x * v_x + v_y * v_y + v_z * v_z).sqrt();
-
-                    let off1 = r1_px * 0.95;
-                    let off2 = r2_px * 0.95;
-
-                    if full_screen_dist > (off1 + off2) {
-                        let t1 = off1 / full_screen_dist;
-                        let t2 = off2 / full_screen_dist;
-
-                        let start = [
-                            r1.screen_pos[0] + v_x * t1,
-                            r1.screen_pos[1] + v_y * t1,
-                            r1.screen_pos[2] + v_z * t1,
-                        ];
-                        let end = [
-                            r2.screen_pos[0] - v_x * t2,
-                            r2.screen_pos[1] - v_y * t2,
-                            r2.screen_pos[2] - v_z * t2,
-                        ];
-
-                        render_bonds.push(RenderBond {
-                            start,
-                            end,
-                            radius: tab.style.bond_radius * scale,
-                            atoms: (i, j),
-                        });
-                    }
+                    pairs.push((i, j));
                 }
+            }
+        }
+    }
+
+    // Ball and stick: each pair as a cylinder between the sphere surfaces.
+    if repr == MolRepr::Atoms && tab.view.show_bonds {
+        for &(i, j) in &pairs {
+            let (r1, r2) = (&atoms[i], &atoms[j]);
+            let r1_px = tab.base_radius(&r1.element) * tab.style.atom_scale * tab.override_radius_scale(r1.original_index) * scale;
+            let r2_px = tab.base_radius(&r2.element) * tab.style.atom_scale * tab.override_radius_scale(r2.original_index) * scale;
+
+            let v_x = r2.screen_pos[0] - r1.screen_pos[0];
+            let v_y = r2.screen_pos[1] - r1.screen_pos[1];
+            let v_z = r2.screen_pos[2] - r1.screen_pos[2];
+            let full_screen_dist = (v_x * v_x + v_y * v_y + v_z * v_z).sqrt();
+
+            let off1 = r1_px * 0.95;
+            let off2 = r2_px * 0.95;
+
+            if full_screen_dist > (off1 + off2) {
+                let t1 = off1 / full_screen_dist;
+                let t2 = off2 / full_screen_dist;
+                let start = [r1.screen_pos[0] + v_x * t1, r1.screen_pos[1] + v_y * t1, r1.screen_pos[2] + v_z * t1];
+                let end = [r2.screen_pos[0] - v_x * t2, r2.screen_pos[1] - v_y * t2, r2.screen_pos[2] - v_z * t2];
+                render_bonds.push(RenderBond { start, end, radius: tab.style.bond_radius * scale, atoms: (i, j) });
             }
         }
     }
@@ -509,7 +614,7 @@ pub fn draw_structure(
     // ========================================================================
     // STEP 3: Plan the polyhedra (faces, and where their interiors sort)
     // ========================================================================
-    let plan = plan_polyhedra(atoms, tab, color_scheme);
+    let plan = if repr == MolRepr::Atoms { plan_polyhedra(atoms, tab, color_scheme) } else { None };
 
     // ========================================================================
     // STEP 4: Atom drawing (called from the shared depth-ordered pass below)
@@ -521,6 +626,9 @@ pub fn draw_structure(
     // including BVS view.
     let atom_rgb = |index: usize, element: &str| -> (f64, f64, f64) {
         if let Some(c) = tab.override_color(index) {
+            return c;
+        }
+        if let Some(c) = tab.molecule_color(index) {
             return c;
         }
         let default_rgb = get_element_color(element, color_scheme);
@@ -687,8 +795,12 @@ pub fn draw_structure(
             // matching the sprite to the atom keeps every blit at a scale
             // factor in (0.5, 1.0], which is ~50x cheaper.
             let sprite_px = SpriteCache::size_bucket(target_atom_cov * 2.0);
+            // Coloured by molecule: one sprite per palette colour.
+            let mol_key = tab
+                .molecule_color(atom.original_index)
+                .map(|c| format!("#mol{:.3}{:.3}{:.3}", c.0, c.1, c.2));
             let cache_key = SpriteCache::make_key(
-                &atom.element,
+                mol_key.as_deref().unwrap_or(&atom.element),
                 sprite_px,
                 tab.style.metallic,
                 tab.style.roughness,
@@ -787,6 +899,78 @@ pub fn draw_structure(
     };
 
     // ========================================================================
+    // STEP 4b: Lines and backbone tubes (molecular systems)
+    //
+    // Lines: each bond as two half-lines in its atoms' colours, unbonded
+    // atoms as dots. Backbone: a tube along each chain (smoothed through its
+    // backbone atoms); molecules too small for a backbone as lines.
+    // ========================================================================
+    struct Seg {
+        a: [f64; 3],
+        b: [f64; 3],
+        rgb: (f64, f64, f64),
+    }
+    let mut lines: Vec<Seg> = Vec::new();
+    let mut dots: Vec<([f64; 3], (f64, f64, f64))> = Vec::new();
+    let mut tubes: Vec<TubePiece> = Vec::new();
+    let line_w = (tab.style.bond_radius * scale * 0.6).clamp(1.2, 6.0);
+    let tube_r = (TUBE_RADIUS_PER_BOND * tab.style.bond_radius * scale).max(1.0);
+    if let (true, Some(topo)) = (repr != MolRepr::Atoms, tab.topology()) {
+        let backbones = if repr == MolRepr::Backbone { tab.backbones() } else { Default::default() };
+        let chained: std::collections::HashSet<u32> =
+            backbones.iter().map(|p| topo.molecule[p[0] as usize]).filter(|&m| m != 0).collect();
+        let in_tube = |k: usize| topo.molecule.get(k).is_some_and(|m| chained.contains(m));
+
+        let mut has_line = vec![false; n_base];
+        for &(i, j) in &pairs {
+            let (a, b) = (&atoms[i], &atoms[j]);
+            if in_tube(a.original_index) || in_tube(b.original_index) {
+                continue;
+            }
+            let m = [0, 1, 2].map(|d| 0.5 * (a.screen_pos[d] + b.screen_pos[d]));
+            lines.push(Seg { a: a.screen_pos, b: m, rgb: atom_rgb(a.original_index, &a.element) });
+            lines.push(Seg { a: m, b: b.screen_pos, rgb: atom_rgb(b.original_index, &b.element) });
+            has_line[a.original_index] = true;
+            has_line[b.original_index] = true;
+        }
+        for a in atoms.iter() {
+            let k = a.original_index;
+            if drawn(a) && !in_tube(k) && !has_line.get(k).copied().unwrap_or(true) {
+                dots.push((a.screen_pos, atom_rgb(k, &a.element)));
+            }
+        }
+
+        let mut slot = vec![usize::MAX; n_base];
+        for (idx, a) in atoms.iter().enumerate() {
+            if !a.is_ghost && a.original_index < n_base {
+                slot[a.original_index] = idx;
+            }
+        }
+        for path in backbones.iter() {
+            let pts: Vec<[f64; 3]> = path
+                .iter()
+                .filter_map(|&k| slot.get(k as usize).filter(|&&s| s != usize::MAX))
+                .map(|&s| atoms[s].screen_pos)
+                .collect();
+            if pts.len() < 2 {
+                continue;
+            }
+            let rgb = tab.molecule_color(path[0] as usize).unwrap_or(TUBE_COLOR);
+            // One piece per backbone bond (its spline points), starting one
+            // point early so it overlaps the piece before.
+            let smooth = catmull_rom(&pts, TUBE_SUBDIVISIONS);
+            let n_bonds = pts.len() - 1;
+            for k in 0..n_bonds {
+                let from = (k * TUBE_SUBDIVISIONS).saturating_sub(1);
+                let to = (k + 1) * TUBE_SUBDIVISIONS;
+                let pts = smooth[from..=to].to_vec();
+                let depth = pts.iter().map(|p| p[2]).sum::<f64>() / pts.len() as f64;
+                tubes.push(TubePiece { pts, depth, rgb, start_cap: k == 0, end_cap: k + 1 == n_bonds });
+            }
+        }
+    }
+
+    // ========================================================================
     // STEP 5: One back-to-front pass over faces, bonds and atoms
     //
     // Sorting them together (rather than polyhedra, then bonds, then atoms)
@@ -799,6 +983,9 @@ pub fn draw_structure(
         Bond(usize),
         Atom(usize),
         Arrow(usize),
+        Line(usize),
+        Dot(usize),
+        Tube(usize),
     }
     let mut order: Vec<(f64, u8, Item)> = Vec::new();
     if let Some(plan) = &plan {
@@ -827,6 +1014,15 @@ pub fn draw_structure(
         if let Some(depth) = a.as_ref().and_then(|a| a.front_depth(render_atoms[i].1.screen_pos[2], scale)) {
             order.push((depth, 3, Item::Arrow(i)));
         }
+    }
+    for (i, l) in lines.iter().enumerate() {
+        order.push((0.5 * (l.a[2] + l.b[2]), 1, Item::Line(i)));
+    }
+    for (i, d) in dots.iter().enumerate() {
+        order.push((d.0[2], 2, Item::Dot(i)));
+    }
+    for (i, t) in tubes.iter().enumerate() {
+        order.push((t.depth, 1, Item::Tube(i)));
     }
     order.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
@@ -901,7 +1097,37 @@ pub fn draw_structure(
                     a.draw(cr, true);
                 }
             }
+            Item::Line(i) => {
+                let l = &lines[*i];
+                cr.set_source_rgb(l.rgb.0, l.rgb.1, l.rgb.2);
+                cr.set_line_width(line_w);
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.move_to(l.a[0], l.a[1]);
+                cr.line_to(l.b[0], l.b[1]);
+                cr.stroke().ok();
+            }
+            Item::Dot(i) => {
+                let (p, c) = dots[*i];
+                cr.set_source_rgb(c.0, c.1, c.2);
+                cr.arc(p[0], p[1], line_w * 1.2, 0.0, 2.0 * PI);
+                cr.fill().ok();
+            }
+            Item::Tube(i) => {
+                draw_tube_piece(cr, &tubes[*i], tube_r, tab.style.roughness);
+            }
         }
+    }
+
+    // Lines and tubes have no spheres to light up: ring the picked atoms.
+    if repr != MolRepr::Atoms && !tab.interaction.selected.is_empty() {
+        let ring = tube_r.max(line_w * 2.0) + 3.0;
+        cr.set_source_rgba(1.0, 0.85, 0.0, 0.9);
+        cr.set_line_width(2.0);
+        for a in atoms.iter().filter(|a| tab.interaction.selected.contains_key(&a.unique_id)) {
+            cr.new_sub_path();
+            cr.arc(a.screen_pos[0], a.screen_pos[1], ring, 0.0, 2.0 * PI);
+        }
+        cr.stroke().ok();
     }
 
     // Colour scale for property-coloured polyhedra, over everything else.

@@ -1001,7 +1001,7 @@ impl Builder {
         match self.mode {
             Mode::New => {
                 let name = format!("{} ({symbol})", structure.formula);
-                if place_structure(&self.ctx, &name, structure.clone(), None, 0).is_none() {
+                if place_structure(&self.ctx, &name, structure.clone(), None, 0, None).is_none() {
                     return;
                 }
                 console::structure_changed(&op, &structure);

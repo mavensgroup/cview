@@ -159,7 +159,11 @@ pub fn calculate_scene(
     // molecules, e.g. 4705 PDB atoms becoming 46031 entries, 41326 of them
     // coordination ghosts that are never drawn but still cost projection
     // time and inflate the bond-detection grid.
-    let periodic = structure.is_periodic;
+    //
+    // A molecular system (LAMMPS with a topology) has its molecules made
+    // whole, reaching out of the box: images would duplicate them, and its
+    // bonds come from the file, not from searching neighbours.
+    let periodic = structure.is_periodic && tab.topology().is_none();
 
     let shifts: Vec<f64> = if periodic {
         vec![-1.0, 0.0, 1.0]
@@ -435,6 +439,21 @@ mod tests {
             "periodic cells must keep their ghost images for coordination/polyhedra"
         );
         assert!(entries.iter().any(|e| e.is_ghost));
+    }
+
+    #[test]
+    fn molecular_systems_draw_no_periodic_images() {
+        // A bonded pair made whole across the face of a periodic box: the
+        // second atom sits outside the box and must neither be culled nor
+        // get images.
+        let cfg = Config::default();
+        let s = cube(10.0, vec![atom([9.5, 5.0, 5.0]), atom([10.9, 5.0, 5.0])], true);
+        let mut tab = tab_with(s, &cfg);
+        tab.set_topology(Some(crate::model::topology::Topology::new(2, None, vec![[0, 1]])));
+        let (entries, _, _) = calculate_scene(&tab, &cfg, 800.0, 600.0, false, None, None);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| !e.is_ghost));
+        assert_eq!(tab.explicit_bonds(), Some(&[[0u32, 1]][..]));
     }
 
     #[test]

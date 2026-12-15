@@ -556,7 +556,7 @@ pub fn load_document(path: &str, choice: FrameChoice) -> io::Result<Document> {
         let (mesh, mut vectors) = Mesh::of_segments(&segs, MAX_SITES)?;
         log_info(&mesh.describe());
         let structure = mesh.structure(vectors.remove(0).unwrap_or_default());
-        return Ok(Document { structure, trajectory: None, frame: 0 });
+        return Ok(Document::single(structure));
     }
 
     let opened = members.iter().position(|(p, _)| p.file_name() == path.file_name()).unwrap_or(0);
@@ -653,7 +653,7 @@ pub fn load_document(path: &str, choice: FrameChoice) -> io::Result<Document> {
         structure.formula = format!("OVF {}", mesh.title);
     }
     let trajectory = (traj.len() > 1).then_some(traj);
-    Ok(Document { structure, trajectory, frame })
+    Ok(Document { structure, trajectory, frame, topology: None })
 }
 
 /// `count` values after the check value, in the byte order the check value

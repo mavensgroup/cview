@@ -48,6 +48,10 @@ struct Look {
     bond_table: crate::model::bonds::BondTable,
     bond_radius: f32,
     bond_color: [f32; 3],
+    /// Bonds from the file (LAMMPS topology), by atom index. They replace
+    /// the bond search, and with them frames have whole molecules, drawn
+    /// without periodic images.
+    explicit_bonds: Option<std::sync::Arc<crate::model::topology::Topology>>,
     background: [f32; 3],
     /// Moment arrows, when the frames carry moments and the tab shows them.
     moments: Option<MomentLook>,
@@ -70,6 +74,10 @@ impl Look {
             bond_table: tab.bond_table(),
             bond_radius: tab.style.bond_radius as f32,
             bond_color: rgb(tab.style.bond_color),
+            explicit_bonds: tab
+                .topology
+                .clone()
+                .filter(|t| t.n_atoms() == traj.species.len() && t.has_bonds()),
             background: rgb(tab.style.background_color),
             moments: MomentLook::new(traj, &tab.style, tab.style.bond_radius),
         }
@@ -299,6 +307,9 @@ fn build_frame(traj: &Trajectory, look: &Look, idx: usize, images: bool, bonds: 
     let f = &traj.frames[idx];
     let m = cell_matrix(&f.lattice);
     let inv = m.try_inverse();
+    // Whole molecules reach out of the box: images would duplicate them.
+    // Without images, sphere k is atom k.
+    let images = images && look.explicit_bonds.is_none();
 
     // (position, atom index) for every drawn sphere.
     let mut spheres: Vec<([f64; 3], usize)> = Vec::with_capacity(f.positions.len());
@@ -422,7 +433,24 @@ fn build_frame(traj: &Trajectory, look: &Look, idx: usize, images: bool, bonds: 
         .collect();
 
     let mut bond_list = Vec::new();
-    if bonds && spheres.len() <= MAX_ATOMS_FOR_BONDS && look.bond_table.max_length() > 0.0 {
+    if let (true, Some(topo)) = (bonds, &look.explicit_bonds) {
+        // A bond across half the box joins atoms that were not made whole.
+        let limit = 0.5 * f.lattice.iter().map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()).fold(f64::MAX, f64::min);
+        for &[i, j] in &topo.bonds {
+            let (i, j) = (i as usize, j as usize);
+            let (Some(p), Some(q)) = (f.positions.get(i), f.positions.get(j)) else { continue };
+            let d2 = (0..3).map(|d| (p[d] - q[d]).powi(2)).sum::<f64>();
+            if d2 < limit * limit {
+                bond_list.push(BondInstance {
+                    a: atoms[i].pos,
+                    b: atoms[j].pos,
+                    radius: look.bond_radius,
+                    color_a: look.bond_color,
+                    color_b: look.bond_color,
+                });
+            }
+        }
+    } else if bonds && spheres.len() <= MAX_ATOMS_FOR_BONDS && look.bond_table.max_length() > 0.0 {
         let cutoff = look.bond_table.max_length().max(0.5);
         let key = |p: &[f64; 3]| [0, 1, 2].map(|d| (p[d] / cutoff).floor() as i64);
         let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
@@ -1715,12 +1743,27 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, notebook: 
 }
 
 /// The window as it is on screen, to a PNG.
-fn save_window_png(win: &gtk4::Window, path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn save_window_png(win: &gtk4::Window, path: &std::path::Path) -> Result<(), String> {
     let paintable = gtk4::WidgetPaintable::new(Some(win));
     let (w, h) = (win.width() as f64, win.height() as f64);
     let snap = gtk4::Snapshot::new();
     paintable.snapshot(&snap, w, h);
-    let node = snap.to_node().ok_or("nothing drawn")?;
+    let node = snap.to_node().or_else(|| {
+        // The paintable is the window's last frame, and a change since then
+        // empties it. A locked or headless display draws no new one: lay
+        // out and draw the window's parts here (without its background).
+        win.measure(gtk4::Orientation::Horizontal, -1);
+        win.allocate(win.width(), win.height(), -1, None);
+        let snap = gtk4::Snapshot::new();
+        snap.append_color(&gtk4::gdk::RGBA::new(0.5, 0.5, 0.5, 1.0), &gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+        let mut child = win.first_child();
+        while let Some(c) = child {
+            win.snapshot_child(&c, &snap);
+            child = c.next_sibling();
+        }
+        snap.to_node()
+    });
+    let node = node.ok_or("nothing drawn")?;
     let renderer = win.renderer().ok_or("no renderer")?;
     let texture = renderer.render_texture(&node, None);
     texture.save_to_png(path).map_err(|e| e.to_string())
@@ -1746,6 +1789,7 @@ mod tests {
             }]),
             bond_radius: 0.1,
             bond_color: [0.5; 3],
+            explicit_bonds: None,
             background: [1.0; 3],
             moments: None,
         }

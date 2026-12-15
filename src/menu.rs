@@ -72,6 +72,7 @@ pub fn build_menu_and_actions(
     // --- FILE MENU ---
     let file_menu = gtk4::gio::Menu::new();
     file_menu.append(Some("Open..."), Some("app.open"));
+    file_menu.append(Some("Load LAMMPS Topology..."), Some("app.load_topology"));
     file_menu.append(Some("New from Space Group..."), Some("app.new_spacegroup"));
     file_menu.append(Some("Save Structure As..."), Some("app.save_as"));
     file_menu.append(Some("Export Image/PDF..."), Some("app.export"));
@@ -150,10 +151,23 @@ pub fn build_menu_and_actions(
     analysis_menu.append(Some("Diffraction (XRD)..."), Some("app.analysis_xrd"));
     analysis_menu.append(Some("Band Path..."), Some("app.analysis_kpath"));
     analysis_menu.append(Some("Void Analysis..."), Some("app.analysis_voids"));
-    let analysis_chg = gtk4::gio::Menu::new();
-    analysis_chg.append(Some("Charge Density..."), Some("app.open_chgcar"));
-    analysis_menu.append_section(None, &analysis_chg);
     root_model.append_submenu(Some("Analysis"), &analysis_menu);
+
+    // --- POST-PROCESS MENU ---
+    // Analysis works from the structure alone; Post-process reads what a
+    // DFT run wrote (volumetric data, and later DOS, bands, spectral
+    // functions). Labelled sections, not submenus: each group is short, and
+    // GTK shows a section's label as a header.
+    let post_menu = gtk4::gio::Menu::new();
+    let post_volumetric = gtk4::gio::Menu::new();
+    post_volumetric.append(Some("Charge Density..."), Some("app.open_chgcar"));
+    post_menu.append_section(Some("Volumetric"), &post_volumetric);
+    let post_electronic = gtk4::gio::Menu::new();
+    post_electronic.append(Some("Density of States..."), Some("app.open_dos"));
+    post_electronic.append(Some("Band Structure..."), Some("app.open_bands"));
+    post_electronic.append(Some("Bloch Spectral Function..."), Some("app.open_bsf"));
+    post_menu.append_section(Some("Electronic"), &post_electronic);
+    root_model.append_submenu(Some("Post-process"), &post_menu);
 
     // --- HELP MENU ---
     let help_menu = gtk4::gio::Menu::new();

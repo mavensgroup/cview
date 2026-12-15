@@ -1,9 +1,15 @@
+pub mod band_plot;
+pub mod bsf_plot;
 pub mod colormap;
+pub mod dos_plot;
+pub mod mpl_style;
 pub mod export;
 pub mod figure;
 pub mod gl;
 pub mod occupancy;
 pub mod painter;
+pub mod mpl_cmaps;
+pub mod plot;
 pub mod polyhedra;
 pub mod polyhedra_lighting;
 pub mod primitives;

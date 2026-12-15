@@ -3,6 +3,9 @@
 pub mod analysis;
 pub mod bond_rules;
 pub mod dialogs;
+pub mod bands_window;
+pub mod bsf_window;
+pub mod dos_window;
 pub mod export_dialog;
 pub mod interactions;
 pub mod preferences;

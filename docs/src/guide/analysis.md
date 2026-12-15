@@ -11,7 +11,7 @@ The analysis suite is accessible via the **Analysis** menu in the main applicati
 3.  **Band Path** (`Analysis → Band Path...`): Reciprocal space path generation for band structures.
 4.  **Void Analysis** (`Analysis → Void Analysis...`): Porosity and intercalation site analysis.
 
-**Charge Density** is opened separately from **Analysis → Charge Density**; it is not a tab in the Analysis window.
+**Charge Density** reads a DFT output file rather than working from the structure, so it is under **Post-process → Charge Density…**; see [Post-processing](postprocess.md).
 
 **Slab generation** changes the structure, so it is not part of the read-only Analysis window. It has its own window under **Structure → Slab...**; see [Surface Slabs](slabs.md).
 
