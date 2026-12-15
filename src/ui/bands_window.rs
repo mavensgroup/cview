@@ -1,7 +1,7 @@
 // src/ui/bands_window.rs
 //
-// Post-process → Band Structure: reads the bands of a VASP run (vasprun.xml,
-// EIGENVAL or PROCAR) and plots them with `rendering::band_plot` in a matplotlib style (the same
+// Post-process → Band Structure: reads the bands of a VASP (vasprun.xml,
+// EIGENVAL, PROCAR) or Quantum ESPRESSO (XML, bands.x) run and plots them with `rendering::band_plot` in a matplotlib style (the same
 // style setting as the DOS window). Opening a file reads only up to the
 // projections, so plain bands show at once; Load Fat Bands then streams the
 // projections on a worker (seconds for a few hundred MB) and offers one
@@ -153,7 +153,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     let row3 = GtkBox::new(Orientation::Horizontal, 8);
     let fat_btn = Button::with_label("Load Fat Bands");
     fat_btn.set_tooltip_text(Some(
-        "Read the orbital projections (LORBIT) to show each band's weight on an atom type and orbital. \
+        "Read the orbital projections (VASP LORBIT or QE projwfc.x) to show each band's weight on an atom type and orbital. \
          Streams the whole file: a few seconds for a few hundred MB.",
     ));
     let (fat_box, fat_scroll) = switch_box();
@@ -163,7 +163,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         "What the dots show: the weight of a state on the chosen orbitals as the dot's size, or its spin along an axis (of SAXIS) as the colour",
     ));
     let orbital = DropDown::from_strings(&["s p d f", "Single orbitals"]);
-    orbital.set_tooltip_text(Some("Orbitals summed over each l, or one by one (d_xy, d_yz \u{2026}; needs LORBIT = 11)"));
+    orbital.set_tooltip_text(Some("Orbitals summed over each l, or one by one (d_xy, d_yz \u{2026}; VASP LORBIT = 11 or non-SOC QE projwfc.x)"));
     let atoms = Entry::new();
     atoms.set_placeholder_text(Some("e.g. 3, 5-8"));
     atoms.set_width_chars(12);
@@ -276,7 +276,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
                     cr.restore().ok();
                 }
                 _ => {
-                    let msg = p.busy.or(p.failed.as_deref()).unwrap_or("Open a band-structure file (VASP vasprun.xml, EIGENVAL or PROCAR)");
+                    let msg = p.busy.or(p.failed.as_deref()).unwrap_or("Open a band-structure file (VASP vasprun.xml / EIGENVAL / PROCAR, QE XML / bands.x)");
                     canvas_message(cr, w, h, msg);
                 }
             }
@@ -402,7 +402,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         Some(p) => load(&page, &ui, p, None),
         None => {
             if had_source {
-                console::log_info("Band Structure: no vasprun.xml, EIGENVAL or PROCAR beside the current file; use Open\u{2026}");
+                console::log_info("Band Structure: no VASP or Quantum ESPRESSO band file beside the current file; use Open\u{2026}");
             }
         }
     }
@@ -521,7 +521,7 @@ fn apply_controls(page: &Rc<RefCell<Page>>, ui: &Widgets) {
     redraw(ui);
 }
 
-const ATOMS_HELP: &str = "Atoms by number, from 1 in the file's order (as in the POSCAR): 3, 5-8. \
+const ATOMS_HELP: &str = "Atoms by number, from 1 in the file's order (POSCAR / QE ATOMIC_POSITIONS): 3, 5-8. \
      Their fat bands, summed, are offered beside the atom types'. Press Enter to read them.";
 
 /// The atoms typed, None (and the field marked) when it is not a list.
@@ -599,18 +599,17 @@ fn rebuild_fat(page: &Rc<RefCell<Page>>, ui: &Widgets) {
 fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) + 'static) {
     let native = FileChooserNative::new(Some("Open Band Structure"), Some(win), FileChooserAction::Open, Some("Open"), Some("Cancel"));
     let f = FileFilter::new();
-    f.set_name(Some("VASP bands (vasprun.xml, EIGENVAL, PROCAR)"));
+    f.set_name(Some("Band files (vasprun.xml, EIGENVAL, PROCAR, QE *.xml / *.dat)"));
     f.add_pattern("*.xml");
     f.add_pattern("EIGENVAL*");
     f.add_pattern("PROCAR*");
+    f.add_pattern("*.dat");
+    f.add_pattern("*.bands*");
     native.add_filter(&f);
     let all = FileFilter::new();
     all.set_name(Some("All files"));
     all.add_pattern("*");
     native.add_filter(&all);
-    if let Some(dir) = start {
-        native.set_current_folder(Some(&gtk4::gio::File::for_path(dir))).ok();
-    }
     native.connect_response(move |d, resp| {
         if resp == ResponseType::Accept {
             if let Some(p) = d.file().and_then(|f| f.path()) {
@@ -618,7 +617,7 @@ fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) +
             }
         }
     });
-    crate::utils::file_chooser::show(&native);
+    crate::utils::file_chooser::show_in(&native, start.as_deref());
 }
 
 /// Read `path` on a worker (with the projections for `fat`).
@@ -718,7 +717,7 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
     ui.fat_btn.set_tooltip_text(Some(if has_weights {
         "Read the projections again, for the atoms typed in Atoms"
     } else {
-        "Read the orbital projections (LORBIT) to show each band's weight on an atom type and orbital. \
+        "Read the orbital projections (VASP LORBIT or QE projwfc.x) to show each band's weight on an atom type and orbital. \
          Streams the whole file: a few seconds for a few hundred MB."
     }));
     ui.dots.set_visible(spin_parts);
@@ -779,9 +778,6 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
     };
     let native = FileChooserNative::new(Some(title), Some(&win), FileChooserAction::Save, Some("Save"), Some("Cancel"));
     native.set_current_name(&format!("{stem}_bands.{ext}"));
-    if let Some(dir) = dir {
-        native.set_current_folder(Some(&gtk4::gio::File::for_path(dir))).ok();
-    }
     let page = page.clone();
     native.connect_response(move |d, resp| {
         if resp != ResponseType::Accept {
@@ -807,5 +803,5 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
             Err(e) => console::log_error(&format!("Could not save {}: {}", path.display(), e)),
         }
     });
-    crate::utils::file_chooser::show(&native);
+    crate::utils::file_chooser::show_in(&native, dir.as_deref());
 }

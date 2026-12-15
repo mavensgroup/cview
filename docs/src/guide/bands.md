@@ -1,11 +1,11 @@
 # Band Structure
 
-**Post-process → Band Structure…** plots the electronic bands of a VASP band-structure run, as plain bands or as **fat bands** (each band's weight on an atom type, or on atoms you choose, and orbital). For spin–orbit runs it can colour the bands by spin direction. It reads `vasprun.xml`, `EIGENVAL` and `PROCAR`.
+**Post-process → Band Structure…** plots the electronic bands of a VASP or Quantum ESPRESSO band-structure run, as plain bands or as **fat bands** (each band's weight on an atom type, or on atoms you choose, and orbital). For VASP spin–orbit runs it can colour the bands by spin direction. It reads VASP `vasprun.xml`, `EIGENVAL`, `PROCAR`, and Quantum ESPRESSO `data-file-schema.xml` / `<prefix>.xml` and `bands.x` output (`filband`).
 
 ## Opening a file
 
-- From the menu, CView reads the `vasprun.xml` of the current tab, if the tab is one. Otherwise it reads the newest `*vasprun*.xml` in the folder of the tab's file (`vasprun.xml`, `1.vasprun.xml`, …), or the `EIGENVAL` there, or the `PROCAR`.
-- **Open…** reads any of the three. **File → Open** on an `EIGENVAL` or `PROCAR` also opens this window.
+- From the menu, CView reads the `vasprun.xml` of the current tab, if the tab is one. Otherwise it reads the newest `*vasprun*.xml`, `EIGENVAL`, `PROCAR`, Quantum ESPRESSO bands XML (`<prefix>.xml` / `<outdir>/<prefix>.save/data-file-schema.xml`), or `bands.x` output in the folder of the tab's file.
+- **Open…** reads any of these. **File → Open** on `EIGENVAL`, `PROCAR`, a `bands.x` file (`&plot nbnd= …, nks= … /`), or a QE `calculation = 'bands'` XML also opens this window.
 - The run must be a band run: a line-mode `KPOINTS` (or the zero-weight path of a hybrid-functional run). A run on an ordinary k-mesh has no path to plot, and the window says so.
 
 To make one from a finished run, copy its `POSCAR` (the `CONTCAR` after a relaxation), `POTCAR`, `INCAR` and `CHGCAR` into a new folder beside it, for example `bands/`. There, set `ICHARG = 11` and `NSW = 0` in the `INCAR`, use `ISMEAR = 0` or `1` instead of the tetrahedron method, keep `LORBIT = 11` for fat bands, and write the path in `KPOINTS`:
@@ -42,6 +42,13 @@ An `EIGENVAL` has energies only. **Load Fat Bands** then reads the `PROCAR` besi
 ### KPOINTS_OPT
 
 A VASP 6 run with a `KPOINTS_OPT` file computes the bands along that path together with the self-consistent run. CView plots that path, with E<sub>F</sub> from the run's own mesh. VASP 6.4.1 can write broken projections for it (not numbers, or far above 1). CView then refuses the fat bands and says why; the plain bands are sound.
+
+### Quantum ESPRESSO
+
+- **XML (`<prefix>.xml` / `<outdir>/<prefix>.save/data-file-schema.xml`).** A `pw.x` run with `calculation = 'bands'` and `K_POINTS {crystal_b}` (or `{tpiba_b}`) writes the cell, atoms, k-points, both spin channels and the SCF/NSCF E<sub>F</sub> in one XML file. An SCF/NSCF XML on a Monkhorst–Pack mesh is refused with a note on the canvas.
+- **`bands.x` output (`filband`).** Files starting with `&plot nbnd= …, nks= … /` are read directly. For spin-polarized runs where `bands.x` wrote separate files (`*_up.dat` and `*_dn.dat` / `*_down.dat`), opening either pairs the other automatically. Cell, atoms and E<sub>F</sub> are taken from the QE XML or `pw.x` / `dos.x` files beside it; without an XML, k-path distances are shown in units of 2π/alat.
+- **Point names.** CView reads corner labels from a `K_POINTS {crystal_b}` or `{tpiba_b}` block in a `*.in` / `*.pwi` / `*.qe` file beside the run (`0.0 0.5 0.0 12 ! X`), falling back to Setyawan–Curtarolo standard points.
+- **Fat bands (`projwfc.x`).** Run `projwfc.x` on the band run. **Load Fat Bands** reads `filproj` (`*.projwfc_up` + `*.projwfc_down` for `nspin = 2`, or the single `filproj` file for `nspin = 1` / non-collinear), or falls back to `<outdir>/<prefix>.save/atomic_proj.xml` together with the state table in `projwfc*.out`. Multiple radial shells (semicore + valence) are summed per (atom, l, m), QE's real spherical harmonic order (`ylmr2`) is mapped onto the standard single-orbital labels, and spin–orbit (`lspinorb`) runs are summed per l.
 
 ## The plot
 

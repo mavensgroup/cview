@@ -4,6 +4,7 @@
 // All rendering consolidated here — no separate rendering_charge_density module
 
 use crate::io::chgcar::{self, ChgcarData};
+use crate::io::volumetric;
 use crate::model::elements::{ColorScheme, get_element_color};
 use crate::physics::analysis::charge_density::{
     auto_thresholds, extract_isolines, extract_slice, extract_slice_hkl, project_atoms_fractional,
@@ -987,7 +988,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     bottom_stack.add_named(&parts3d.bottom, Some("iso3d"));
     left_pane.append(&bottom_stack);
 
-    let status_label = Label::new(Some("No CHGCAR loaded."));
+    let status_label = Label::new(Some("No volumetric file loaded."));
     status_label.set_halign(Align::Start);
     status_label.add_css_class("dim-label");
     left_pane.append(&status_label);
@@ -1010,7 +1011,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     lbl_files.set_halign(Align::Start);
     right_pane.append(&lbl_files);
 
-    let btn_load_a = Button::with_label("Load CHGCAR (primary)");
+    let btn_load_a = Button::with_label("Load Density (primary)");
     right_pane.append(&btn_load_a);
 
     let label_file_a = Label::new(Some("—"));
@@ -1018,10 +1019,22 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     label_file_a.add_css_class("dim-label");
     right_pane.append(&label_file_a);
 
+    let btn_load_spin = Button::with_label("Load Spin Density (ρ↑ − ρ↓)");
+    btn_load_spin.set_sensitive(false);
+    btn_load_spin.set_tooltip_text(Some(
+        "Attach a spin-polarization file (e.g. QE pp.x plot_num = 6) on the same grid to unlock Spin-up, Spin-down, and Magnetization channels",
+    ));
+    right_pane.append(&btn_load_spin);
+
+    let label_file_spin = Label::new(Some("—"));
+    label_file_spin.set_halign(Align::Start);
+    label_file_spin.add_css_class("dim-label");
+    right_pane.append(&label_file_spin);
+
     let check_diff = CheckButton::with_label("Difference mode  (ρ_A − ρ_B)");
     right_pane.append(&check_diff);
 
-    let btn_load_b = Button::with_label("Load CHGCAR (secondary)");
+    let btn_load_b = Button::with_label("Load Density (secondary)");
     btn_load_b.set_sensitive(false);
     right_pane.append(&btn_load_b);
 
@@ -1366,21 +1379,25 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 cr.set_source_rgb(0.55, 0.55, 0.55);
                 cr.set_font_size(15.0);
                 cr.move_to(wf / 2.0 - 120.0, hf / 2.0);
-                let _ = cr.show_text("Load a CHGCAR to visualize");
+                let _ = cr.show_text("Load a volumetric file (CHGCAR, XSF, Cube, QE pp.x) to visualize");
             }
         });
     }
 
-    // Inject primary CHGCAR data
+    // Inject primary volumetric data (with any auto-paired spin file)
     let inject_primary = {
         let st = state.clone();
         let lbl = label_file_a.clone();
+        let lbl_spin = label_file_spin.clone();
+        let btn_spin = btn_load_spin.clone();
         let status = status_label.clone();
+        let rt = radio_total.clone();
         let ru = radio_up.clone();
         let rd = radio_down.clone();
         let rm = radio_mag.clone();
         let da = drawing_area.clone();
-        Rc::new(move |data: ChgcarData, path: std::path::PathBuf| {
+        Rc::new(move |loaded: volumetric::LoadedVolumetric, path: std::path::PathBuf| {
+            let volumetric::LoadedVolumetric { data, paired_path, prefer_magnetization } = loaded;
             let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
             let spin = data.spin_polarized;
             let n_atoms = data.atoms.len();
@@ -1397,38 +1414,58 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 }
             ));
             lbl.set_text(&filename);
+            btn_spin.set_sensitive(true);
+            if let Some(ref sp) = paired_path {
+                let sp_name = sp.file_name().unwrap_or_default().to_string_lossy().to_string();
+                lbl_spin.set_text(&format!("Paired: {sp_name}"));
+                crate::utils::console::log_info(&format!("Charge Density: paired spin channel from {sp_name}"));
+            } else if spin {
+                lbl_spin.set_text("Built-in (spin-polarized)");
+            } else {
+                lbl_spin.set_text("—");
+            }
             ru.set_sensitive(spin);
             rd.set_sensitive(spin);
             rm.set_sensitive(spin);
+            let initial_channel = if spin && prefer_magnetization {
+                DensityChannel::Magnetization
+            } else {
+                DensityChannel::Total
+            };
             {
                 let mut s = st.borrow_mut();
-                if !spin {
-                    s.channel = DensityChannel::Total;
-                }
+                s.channel = initial_channel;
                 s.chgcar_a = Some(data);
                 s.path_a = Some(path);
                 s.recompute();
+            }
+            if initial_channel == DensityChannel::Magnetization {
+                rm.set_active(true);
+            } else {
+                rt.set_active(true);
             }
             da.queue_draw();
         })
     };
 
-    // Load primary CHGCAR button
+    // Load primary volumetric button
     {
         let inject = inject_primary.clone();
+        let st = state.clone();
         btn_load_a.connect_clicked(move |btn| {
             let native = chgcar_chooser(
                 btn.root()
                     .and_then(|r| r.downcast::<gtk4::Window>().ok())
                     .as_ref(),
             );
+            let start = st.borrow().path_a.as_ref().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
             let inject2 = inject.clone();
             let btn_weak = btn.downgrade();
             native.connect_response(move |d, resp| {
                 if resp == ResponseType::Accept {
                     if let Some(path) = d.file().and_then(|f| f.path()) {
-                        match chgcar::parse(path.to_str().unwrap_or("")) {
-                            Ok(data) => inject2(data, path.clone()),
+                        match volumetric::parse_with_meta(path.to_str().unwrap_or("")) {
+                            Ok(loaded) => inject2(loaded, path.clone()),
                             Err(e) => {
                                 let parent_win = btn_weak
                                     .upgrade()
@@ -1436,15 +1473,106 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                                     .and_then(|r| r.downcast::<gtk4::Window>().ok());
                                 show_error_dialog(
                                     parent_win.as_ref(),
-                                    "CHGCAR Load Error",
-                                    &format!("Failed to parse CHGCAR file:\n{}", e),
+                                    "Volumetric Load Error",
+                                    &format!("Failed to parse volumetric file:\n{}", e),
                                 );
                             }
                         }
                     }
                 }
             });
-            crate::utils::file_chooser::show(&native);
+            crate::utils::file_chooser::show_in(&native, start.as_deref());
+        });
+    }
+
+    // Load separate spin-polarization density (ρ↑ − ρ↓, e.g. QE pp.x plot_num = 6)
+    {
+        let st = state.clone();
+        let lbl_spin = label_file_spin.clone();
+        let status = status_label.clone();
+        let ru = radio_up.clone();
+        let rd = radio_down.clone();
+        let rm = radio_mag.clone();
+        let da = drawing_area.clone();
+        btn_load_spin.connect_clicked(move |btn| {
+            let native = chgcar_chooser(
+                btn.root()
+                    .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                    .as_ref(),
+            );
+            native.set_title("Open Spin Density (ρ↑ − ρ↓)");
+            let start = st.borrow().path_a.as_ref().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+            let (st2, lbl_spin2, status2, ru2, rd2, rm2, da2) = (
+                st.clone(),
+                lbl_spin.clone(),
+                status.clone(),
+                ru.clone(),
+                rd.clone(),
+                rm.clone(),
+                da.clone(),
+            );
+            let btn_weak = btn.downgrade();
+            native.connect_response(move |d, resp| {
+                if resp != ResponseType::Accept {
+                    return;
+                }
+                let Some(path) = d.file().and_then(|f| f.path()) else { return };
+                let parent_win = || {
+                    btn_weak
+                        .upgrade()
+                        .and_then(|b| b.root())
+                        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                };
+                match volumetric::parse_single(path.to_str().unwrap_or("")) {
+                    Ok(spin_data) => {
+                        let mut s = st2.borrow_mut();
+                        let Some(ref mut primary) = s.chgcar_a else { return };
+                        if !volumetric::compatible_grid(primary, &spin_data) {
+                            show_error_dialog(
+                                parent_win().as_ref(),
+                                "Incompatible Spin Grid",
+                                &format!(
+                                    "Spin density grid ({}×{}×{}, {} atoms) does not match primary density ({}×{}×{}, {} atoms) or cell.",
+                                    spin_data.grid[0],
+                                    spin_data.grid[1],
+                                    spin_data.grid[2],
+                                    spin_data.atoms.len(),
+                                    primary.grid[0],
+                                    primary.grid[1],
+                                    primary.grid[2],
+                                    primary.atoms.len(),
+                                ),
+                            );
+                            return;
+                        }
+                        primary.charge_mag = Some(spin_data.charge_total);
+                        primary.spin_polarized = true;
+                        let grid = primary.grid;
+                        let n_atoms = primary.atoms.len();
+                        s.recompute();
+                        drop(s);
+                        let sp_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        lbl_spin2.set_text(&sp_name);
+                        status2.set_text(&format!(
+                            "Grid {}×{}×{} | {} atoms | Spin-polarized",
+                            grid[0], grid[1], grid[2], n_atoms
+                        ));
+                        ru2.set_sensitive(true);
+                        rd2.set_sensitive(true);
+                        rm2.set_sensitive(true);
+                        crate::utils::console::log_info(&format!("Charge Density: attached spin density from {sp_name}"));
+                        da2.queue_draw();
+                    }
+                    Err(e) => {
+                        show_error_dialog(
+                            parent_win().as_ref(),
+                            "Spin Density Load Error",
+                            &format!("Failed to parse spin density file:\n{}", e),
+                        );
+                    }
+                }
+            });
+            crate::utils::file_chooser::show_in(&native, start.as_deref());
         });
     }
 
@@ -1478,12 +1606,12 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             native.connect_response(move |d, resp| {
                 if resp == ResponseType::Accept {
                     if let Some(path) = d.file().and_then(|f| f.path()) {
-                        match chgcar::parse(path.to_str().unwrap_or("")) {
+                        match volumetric::parse(path.to_str().unwrap_or("")) {
                             Ok(data) => {
                                 lbl2.set_text(
                                     &path.file_name().unwrap_or_default().to_string_lossy(),
                                 );
-                                status2.set_text("Secondary CHGCAR loaded.");
+                                status2.set_text("Secondary volumetric file loaded.");
                                 st2.borrow_mut().chgcar_b = Some(data);
                                 // Show the difference straight away.
                                 if diff2.is_active() {
@@ -1497,8 +1625,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                                     .and_then(|r| r.downcast::<gtk4::Window>().ok());
                                 show_error_dialog(
                                     parent_win.as_ref(),
-                                    "CHGCAR Load Error",
-                                    &format!("Failed to parse secondary CHGCAR:\n{}", e),
+                                    "Volumetric Load Error",
+                                    &format!("Failed to parse secondary volumetric file:\n{}", e),
                                 );
                             }
                         }
@@ -2021,6 +2149,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             lbl_files.clone().upcast(),
             btn_load_a.clone().upcast(),
             label_file_a.clone().upcast(),
+            btn_load_spin.clone().upcast(),
+            label_file_spin.clone().upcast(),
             check_diff.clone().upcast(),
             btn_load_b.clone().upcast(),
             label_file_b.clone().upcast(),
@@ -2051,8 +2181,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     }
 
     if let Some(path) = initial {
-        match chgcar::parse(&path.to_string_lossy()) {
-            Ok(data) => inject_primary(data, path.to_path_buf()),
+        match volumetric::parse_with_meta(&path.to_string_lossy()) {
+            Ok(loaded) => inject_primary(loaded, path.to_path_buf()),
             Err(e) => crate::utils::console::log_error(&format!("Could not read {}: {e}", path.display())),
         }
         if let Some(out) = std::env::var_os("CVIEW_CD_FIGURE") {
@@ -2074,19 +2204,27 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
 
 pub fn chgcar_chooser(parent: Option<&gtk4::Window>) -> FileChooserNative {
     let native = FileChooserNative::new(
-        Some("Open CHGCAR"),
+        Some("Open Volumetric Data"),
         parent,
         FileChooserAction::Open,
         Some("Open"),
         Some("Cancel"),
     );
     let filter = FileFilter::new();
-    filter.set_name(Some("VASP CHGCAR / all files"));
+    filter.set_name(Some("Volumetric data (CHGCAR, *.xsf, *.cube, QE pp.x)"));
     filter.add_pattern("CHGCAR");
     filter.add_pattern("CHGCAR*");
     filter.add_pattern("*.chgcar");
-    filter.add_pattern("*");
+    filter.add_pattern("*.xsf");
+    filter.add_pattern("*.XSF");
+    filter.add_pattern("*.cube");
+    filter.add_pattern("*.cub");
+    filter.add_pattern("*.pp");
     native.add_filter(&filter);
+    let all = FileFilter::new();
+    all.set_name(Some("All files"));
+    all.add_pattern("*");
+    native.add_filter(&all);
     native
 }
 

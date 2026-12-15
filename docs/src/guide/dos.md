@@ -3,21 +3,20 @@
 **Post-process → Density of States…** plots a density of states written by a DFT code. It reads:
 
 - **VASP** `DOSCAR`, or the DOS inside `vasprun.xml` when there is no DOSCAR: total DOS, and the projected DOS when `LORBIT` is set (10 or 11/12), per atom type, per atom and per orbital. It handles spin-polarized, non-spin-polarized and non-collinear (spin–orbit) runs.
+- **Quantum ESPRESSO** `dos.x` (`*.dos`) and `projwfc.x` (`*.pdos_tot`, `*.pdos_atm#…`): total DOS, and per atom type, per atom and per orbital when `projwfc.x` files are present.
 - **SPR-KKR** `<dataset>_DOS.dos`, written by `TASK DOS`.
-
-Quantum Espresso is planned.
 
 ## Opening a file
 
 - From the menu, CView looks in the folder of the structure in the current tab:
   - If the tab is a `vasprun.xml`, it reads the DOS from that file.
-  - Otherwise it opens the newest DOS file there (`DOSCAR*` or `*.dos`), for example the DOSCAR beside the CONTCAR, or the `.dos` beside the `.pot` you opened.
+  - Otherwise it opens the newest DOS file there (`DOSCAR*`, SPR-KKR or Quantum ESPRESSO `*.dos`, or QE `*.pdos_tot`), for example the DOSCAR beside the CONTCAR, the `.dos` beside a `.pot` or `nscf.out`, or a `projwfc.x` `.pdos_tot`.
   - Failing that, it reads the newest `*vasprun*.xml` there (`vasprun.xml`, `1.vasprun.xml`, …).
 
   `*_SCFSTART.dos` files are skipped: SPR-KKR writes them at the start of a self-consistent run, not as a DOS calculation.
 - If nothing is found, the window opens empty. Use **Open…** to choose a file.
 - If a file cannot be read, the window says why. The usual case is a `DOSCAR` with only its 5-line header: VASP writes the DOS near the end of a run, so that run stopped early or is still going.
-- **File → Open** on a DOSCAR or `.dos` file opens it straight in this window rather than as a structure. A `vasprun.xml` opened that way is a structure (its last ionic step); its DOS is read from this window's **Open…**, or from the menu while its tab is active.
+- **File → Open** on a DOSCAR, `.dos`, `.pdos_tot` or `.pdos_atm#…` file opens it straight in this window rather than as a structure. A `vasprun.xml` opened that way is a structure (its last ionic step); its DOS is read from this window's **Open…**, or from the menu while its tab is active.
 
 ## The plot
 
@@ -28,8 +27,8 @@ The plot shows the file's data as written. CView never swaps, merges, smooths or
 | Control | What it does |
 | :--- | :--- |
 | **Show** | **Atom types**: the total and one curve per type. ***X* orbitals**: one type's total and its orbitals. **Chosen atoms**: one curve per atom in the **Atoms** field. **Chosen atoms: orbitals**: the average of those atoms and its orbitals |
-| **s p d f** / **Single orbitals** | Orbital views: summed over each l, or one by one (p<sub>y</sub>, p<sub>z</sub>, p<sub>x</sub>, d<sub>xy</sub>, …), which needs `LORBIT = 11` |
-| **Atoms** | Atoms by number, from 1 in the POSCAR's order: `3, 5-8` (VASP only) |
+| **s p d f** / **Single orbitals** | Orbital views: summed over each l, or one by one (p<sub>y</sub>, p<sub>z</sub>, p<sub>x</sub>, d<sub>xy</sub>, …), which needs VASP `LORBIT = 11` or non-SOC QE `projwfc.x` |
+| **Atoms** | Atoms by number, from 1 in the file's order (`POSCAR` or QE `ATOMIC_POSITIONS`): `3, 5-8` (VASP and QE) |
 | **From Selection** | Fills **Atoms** with the atoms selected in the main view, when its current tab shows the same structure |
 | **Spin split** / **Sum of spins** | Spin up above, spin down mirrored below; or their sum |
 | **Total DOS** / **Spin along x, y, z** | Non-collinear runs, in place of the two above (see below) |
@@ -39,7 +38,7 @@ The plot shows the file's data as written. CView never swaps, merges, smooths or
 | **E − E<sub>F</sub> from / to** | Energy window, eV |
 | **DOS max** | Fixed upper limit of the DOS axis; 0 fits the visible curves |
 
-Per formula unit (SPR-KKR) or per cell (VASP) means each type is weighted by its sites in the cell and its concentration (for a CPA alloy component), so the type curves add up to the total.
+Per formula unit (SPR-KKR) or per cell (VASP, Quantum ESPRESSO) means each type is weighted by its sites in the cell and its concentration (for a CPA alloy component), so the type curves add up to the total.
 
 Curves of chosen atoms are per atom. Use them for a defect's neighbours, for example, against the same element far from it.
 
@@ -57,6 +56,15 @@ Move the pointer over the plot to read every curve at that energy; with spin spl
 - **Total versus types.** The filled total is VASP's own total DOS. The type curves are projections inside the PAW spheres, so they add up to less than the total; the difference is the interstitial.
 - **Non-collinear runs** (`vasp_ncl`, spin–orbit coupling) have no spin up and down, but a total and the spin density along three axes. **Total DOS** shows the total. **Spin along x, y, z** shows that spin part of the projected DOS, positive and negative, relative to the run's `SAXIS`. VASP writes no spin part for the cell's total, so the black curve is then the **Sum of atoms**.
 - **`KPOINTS_OPT` (VASP 6).** Such a run also writes a DOS from the band path's k-points. CView passes over it and reads the DOS of the run's own mesh.
+
+## Quantum ESPRESSO specifics
+
+- **`dos.x` and `projwfc.x` together.** Opening a `dos.x` file (`<prefix>.dos`) also attaches matching `<prefix>.pdos_atm#…` files beside it when they share the same energy grid (allowing `projwfc.x`'s extra trailing grid point without interpolating). If their grids differ, CView shows the `dos.x` total and notes in the System Log that you can open `<prefix>.pdos_tot` directly to view the projected DOS.
+- **Opening `projwfc.x` directly.** `*.pdos_tot` and `*.pdos_atm#…` files do not contain E<sub>F</sub>. CView reads E<sub>F</sub> (or the highest occupied level for an insulator) and the electron count from the run's XML (`<prefix>.xml` or `<outdir>/<prefix>.save/data-file-schema.xml`), else from the `<prefix>.dos` beside it, else from `pw.x` output (`nscf.out` preferred over `scf.out`). Without any of those, energies are shown unshifted with a warning in the System Log.
+- **Multiple radial shells.** Pseudopotentials with semicore states produce more than one wavefunction file per angular momentum on the same atom (for example 3s and 4s, or 3p and 4p). CView sums all radial shells of each (atom, l, m), matching `projwfc.x`'s own Löwdin charges and VASP's DOSCAR.
+- **Single orbitals.** For non-SOC runs, CView maps Quantum ESPRESSO's real spherical harmonic order (`ylmr2`: p<sub>z</sub>, p<sub>x</sub>, p<sub>y</sub>; d<sub>z²</sub>, d<sub>xz</sub>, d<sub>yz</sub>, d<sub>x²−y²</sub>, d<sub>xy</sub>; …) onto the standard orbital labels. For spin–orbit runs (`_j0.5`, `_j1.5`, …), the columns are m<sub>j</sub> eigenstates rather than real harmonics, so CView sums each l into **s p d f** and disables **Single orbitals**.
+- **Species labels.** Distinct QE species labels (such as `Fe1` and `Fe2` in an antiferromagnetic run) stay separate atom types while matching the main view's elements for **From Selection**.
+- **Electron counts.** `dos.x` writes one spin-summed `Int dos(E)` column even for `nspin = 2`. For non-spin-polarized runs CView reports that running count directly; for `nspin = 2` it integrates the up and down channels and checks their sum against `Int dos(E_F)` and the run's electron count. With tetrahedra and narrow semicore spikes, the grid integral can miss states that `Int dos(E)` counts; CView then marks the counts as in doubt and reports both numbers in the System Log.
 
 ## Electron counts and moments
 

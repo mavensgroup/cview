@@ -391,7 +391,7 @@ fn kpoints_file_labels(file: &Path) -> Vec<([f64; 3], String)> {
 
 /// The lattice's Setyawan–Curtarolo points, when `basis` is their primitive
 /// cell up to a rotation (else empty).
-fn standard_labels(basis: &[[f64; 3]; 3], rec: &[[f64; 3]; 3]) -> Vec<([f64; 3], String)> {
+pub(crate) fn standard_labels(basis: &[[f64; 3]; 3], rec: &[[f64; 3]; 3]) -> Vec<([f64; 3], String)> {
     use crate::model::structure::{Atom, Structure};
     let lattice_only = Structure {
         lattice: *basis,
@@ -419,7 +419,7 @@ fn standard_labels(basis: &[[f64; 3]; 3], rec: &[[f64; 3]; 3]) -> Vec<([f64; 3],
 }
 
 /// The label of `k` among `known` (equal up to a reciprocal lattice vector).
-fn label_of(k: &[f64; 3], known: &[([f64; 3], String)]) -> Option<String> {
+pub(crate) fn label_of(k: &[f64; 3], known: &[([f64; 3], String)]) -> Option<String> {
     known
         .iter()
         .find(|(p, _)| (0..3).all(|i| {

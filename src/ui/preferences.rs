@@ -649,9 +649,6 @@ fn plot_style_section(state: Rc<RefCell<AppState>>) -> gtk::Box {
             f.set_name(Some("Matplotlib style (*.mplstyle)"));
             f.add_pattern("*.mplstyle");
             native.add_filter(&f);
-            if let Some(dir) = mpl_style::user_stylelib() {
-                native.set_current_folder(Some(&gtk::gio::File::for_path(dir))).ok();
-            }
             let entry = entry.clone();
             native.connect_response(move |d, resp| {
                 if resp == gtk::ResponseType::Accept {
@@ -660,7 +657,7 @@ fn plot_style_section(state: Rc<RefCell<AppState>>) -> gtk::Box {
                     }
                 }
             });
-            crate::utils::file_chooser::show(&native);
+            crate::utils::file_chooser::show_in_untracked(&native, mpl_style::user_stylelib().as_deref());
         });
     }
     vbox

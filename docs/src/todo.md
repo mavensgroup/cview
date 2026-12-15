@@ -88,9 +88,19 @@ open an issue before starting on one so work isn't duplicated.
 - [x] Bands from `EIGENVAL`/`PROCAR` (runs without a vasprun.xml).
 - [ ] Corner names for cells that are not in the standard setting.
 - [ ] Bands and DOS side by side in one figure.
-- [ ] Quantum Espresso bands and DOS.
-- [ ] Volumetric data from **XSF/AXSF** and **Gaussian cube**, in the existing
-  Charge Density window.
+- [x] **Quantum Espresso DOS and PDOS** (`dos.x` `*.dos`, `projwfc.x`
+  `*.pdos_tot` / `*.pdos_atm#…`, `E_F` and `nelec` from XML / `nscf.out`,
+  single orbitals mapped from QE `ylmr2` order, SOC `j`-shells summed per l;
+  checked on B2 FeCo with QE 7.5/7.6).
+- [x] **Quantum Espresso bands and fat bands** (`pw.x` bands XML, `bands.x`
+  `filband` with automatic spin-up/down pairing, corner names from
+  `K_POINTS {crystal_b}` / `{tpiba_b}`, fat bands from `projwfc.x`
+  `filproj` or `atomic_proj.xml` + `projwfc.out`; checked on B2 FeCo with
+  QE 7.5).
+- [x] **Volumetric data from XSF, Gaussian Cube, and QE `pp.x` `filplot`**
+  in the existing Charge Density window (2D slices, 3D isosurfaces,
+  difference mode, enclosed charge; checked on QE 7.5 `pp.x` total and spin
+  density for B2 FeCo).
 - [ ] Fermi surfaces from BXSF files.
 - [ ] Phonon mode animation.
 

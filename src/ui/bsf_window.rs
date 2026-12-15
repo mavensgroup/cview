@@ -486,9 +486,6 @@ fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) +
     all.set_name(Some("All files"));
     all.add_pattern("*");
     native.add_filter(&all);
-    if let Some(dir) = start {
-        native.set_current_folder(Some(&gtk4::gio::File::for_path(dir))).ok();
-    }
     native.connect_response(move |d, resp| {
         if resp == ResponseType::Accept {
             if let Some(p) = d.file().and_then(|f| f.path()) {
@@ -496,7 +493,7 @@ fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) +
             }
         }
     });
-    crate::utils::file_chooser::show(&native);
+    crate::utils::file_chooser::show_in(&native, start.as_deref());
 }
 
 /// Read `path` on a worker.
@@ -644,9 +641,6 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
     };
     let native = FileChooserNative::new(Some(title), Some(&win), FileChooserAction::Save, Some("Save"), Some("Cancel"));
     native.set_current_name(&format!("{stem}_plot.{ext}"));
-    if let Some(dir) = dir {
-        native.set_current_folder(Some(&gtk4::gio::File::for_path(dir))).ok();
-    }
     let page = page.clone();
     native.connect_response(move |d, resp| {
         if resp != ResponseType::Accept {
@@ -672,5 +666,5 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
             Err(e) => console::log_error(&format!("Could not save {}: {}", path.display(), e)),
         }
     });
-    crate::utils::file_chooser::show(&native);
+    crate::utils::file_chooser::show_in(&native, dir.as_deref());
 }

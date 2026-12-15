@@ -32,6 +32,7 @@ use utils::console;
 /// Launch the CView GTK application. This is the entire body of the
 /// `cview` binary; it is exposed here so the crate root stays a library.
 pub fn run() {
+    utils::file_chooser::init_launch_dir();
     // A debugging snapshot run (CVIEW_PLAYER_SNAPSHOT, CVIEW_CD_FIGURE, CVIEW_BANDS_SNAPSHOT, CVIEW_BSF_SNAPSHOT,
     // CVIEW_DOS_SNAPSHOT) must be its own
     // instance: it quits when done, and must not hand its file to a running

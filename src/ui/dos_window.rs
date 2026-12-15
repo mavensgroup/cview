@@ -1,6 +1,7 @@
 // src/ui/dos_window.rs
 //
-// Post-process → Density of States: reads a DOS file (VASP DOSCAR or vasprun.xml, SPR-KKR)
+// Post-process → Density of States: reads a DOS file (VASP DOSCAR or vasprun.xml,
+// SPR-KKR *.dos, Quantum ESPRESSO dos.x / projwfc.x)
 // and plots it with `rendering::dos_plot` in a matplotlib style
 // (`rendering::mpl_style`, Preferences or the Style menu here). The canvas
 // shows the figure at the style's figure size, scaled to fit, so what is on
@@ -119,7 +120,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     let resolve = DropDown::from_strings(&["Atom types"]);
     resolve.set_tooltip_text(Some("One curve per atom type, the orbitals of one type, or atoms you choose by number"));
     let orbital = DropDown::from_strings(&["s p d f", "Single orbitals"]);
-    orbital.set_tooltip_text(Some("Orbitals summed over each l, or one by one (d_xy, d_yz \u{2026}; needs LORBIT = 11)"));
+    orbital.set_tooltip_text(Some("Orbitals summed over each l, or one by one (d_xy, d_yz \u{2026}; VASP LORBIT = 11 or QE projwfc.x)"));
     let atoms = Entry::new();
     atoms.set_placeholder_text(Some("e.g. 3, 5-8"));
     atoms.set_width_chars(12);
@@ -277,7 +278,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
                         "Reading\u{2026}"
                     } else {
                         p.failed.as_deref().unwrap_or(
-                            "Open a density-of-states file (VASP DOSCAR or vasprun.xml, SPR-KKR *.dos)",
+                            "Open a density-of-states file (VASP DOSCAR or vasprun.xml, SPR-KKR *.dos, QE *.dos / *.pdos_tot)",
                         )
                     };
                     canvas_message(cr, w, h, msg);
@@ -558,7 +559,7 @@ fn atoms_typed(page: &Rc<RefCell<Page>>, ui: &Widgets) {
     }
 }
 
-const ATOMS_HELP: &str = "Atoms by number, from 1 in the file's order (as in the POSCAR): 3, 5-8";
+const ATOMS_HELP: &str = "Atoms by number, from 1 in the file's order (POSCAR / QE ATOMIC_POSITIONS): 3, 5-8";
 
 /// The atoms selected in the main view's current tab, when it shows the
 /// structure these `elements` belong to.
@@ -679,18 +680,17 @@ fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) +
         Some("Cancel"),
     );
     let f = FileFilter::new();
-    f.set_name(Some("DOS files (DOSCAR, vasprun.xml, *.dos)"));
+    f.set_name(Some("DOS files (DOSCAR, vasprun.xml, *.dos, *.pdos_tot)"));
     f.add_pattern("DOSCAR*");
     f.add_pattern("*.dos");
+    f.add_pattern("*.pdos_tot");
+    f.add_pattern("*.pdos_atm*");
     f.add_pattern("*.xml");
     native.add_filter(&f);
     let all = FileFilter::new();
     all.set_name(Some("All files"));
     all.add_pattern("*");
     native.add_filter(&all);
-    if let Some(dir) = start {
-        native.set_current_folder(Some(&gtk4::gio::File::for_path(dir))).ok();
-    }
     native.connect_response(move |d, resp| {
         if resp == ResponseType::Accept {
             if let Some(p) = d.file().and_then(|f| f.path()) {
@@ -698,7 +698,7 @@ fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) +
             }
         }
     });
-    crate::utils::file_chooser::show(&native);
+    crate::utils::file_chooser::show_in(&native, start.as_deref());
 }
 
 /// Read `path` on a worker; on success show it and report the occupations.
@@ -791,7 +791,7 @@ fn show_dos(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, d: Dos) {
     ui.atoms.set_tooltip_text(Some(if has_sites {
         ATOMS_HELP
     } else {
-        "This file has no DOS of single atoms (SPR-KKR writes atom types; VASP needs LORBIT)"
+        "This file has no DOS of single atoms (SPR-KKR writes atom types; VASP needs LORBIT; QE needs projwfc.x)"
     }));
     ui.spin.set_model(Some(&spin_items));
     ui.spin.set_selected(if two_spins || axes { 0 } else { 1 });
@@ -818,7 +818,7 @@ fn show_dos(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, d: Dos) {
     ui.orbital.set_tooltip_text(Some(if single {
         "Orbitals summed over each l, or one by one (d_xy, d_yz \u{2026})"
     } else {
-        "This file has no single orbitals (VASP writes them with LORBIT = 11)"
+        "This file has no single orbitals (VASP writes them with LORBIT = 11; QE with non-SOC projwfc.x)"
     }));
 }
 
@@ -919,9 +919,6 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
     };
     let native = FileChooserNative::new(Some(title), Some(&win), FileChooserAction::Save, Some("Save"), Some("Cancel"));
     native.set_current_name(&format!("{stem}_dos.{ext}"));
-    if let Some(dir) = dir {
-        native.set_current_folder(Some(&gtk4::gio::File::for_path(dir))).ok();
-    }
     let page = page.clone();
     native.connect_response(move |d, resp| {
         if resp != ResponseType::Accept {
@@ -946,7 +943,7 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
             Err(e) => console::log_error(&format!("Could not save {}: {}", path.display(), e)),
         }
     });
-    crate::utils::file_chooser::show(&native);
+    crate::utils::file_chooser::show_in(&native, dir.as_deref());
 }
 
 /// The style for `spec`, logging names that could not be found.

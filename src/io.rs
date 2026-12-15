@@ -13,10 +13,13 @@ pub mod ovf;
 pub mod pdb;
 pub mod poscar;
 pub mod qe;
+pub mod qe_bands;
+pub mod qe_dos;
 pub mod sprkkr;
 pub mod vasprun;
 pub mod vasprun_bands;
 pub mod vasprun_dos;
+pub mod volumetric;
 pub mod xrd_exp;
 pub mod xyz;
 
@@ -276,38 +279,41 @@ mod dispatch_tests {
 }
 
 /// True if `path` is a density-of-states file CView reads (SPR-KKR `.dos`,
-/// VASP DOSCAR), recognised by content.
+/// VASP DOSCAR, Quantum ESPRESSO `dos.x` / `projwfc.x`), recognised by content.
 pub fn is_dos_file(path: &str) -> bool {
-    sprkkr_dos::sniff(path) || doscar::sniff(path)
+    sprkkr_dos::sniff(path) || doscar::sniff(path) || qe_dos::sniff(path)
 }
 
-/// VASP's plain band files. (A vasprun.xml is a structure first; the Band
-/// Structure window reads its bands.)
+/// Plain band files (VASP EIGENVAL / PROCAR, QE bands.x filband or bands XML).
+/// (A vasprun.xml is a structure first; the Band Structure window reads its bands.)
 pub fn is_bands_file(path: &str) -> bool {
-    eigenval::is_eigenval(path) || eigenval::is_procar(path)
+    eigenval::is_eigenval(path) || eigenval::is_procar(path) || qe_bands::is_bands_file(path)
 }
 
-/// The bands of a vasprun.xml, EIGENVAL or PROCAR; with `fat` also the
-/// fat-band weights. None once `cancelled`.
+/// The bands of a VASP (vasprun.xml, EIGENVAL, PROCAR) or Quantum ESPRESSO
+/// (XML, bands.x filband) run; with `fat` also the fat-band weights.
+/// None once `cancelled`.
 pub fn load_bands_cancellable(
     path: &str,
     fat: Option<&vasprun_bands::Fat>,
     cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<Option<crate::model::bands::Bands>> {
-    if is_bands_file(path) {
+    if eigenval::is_eigenval(path) || eigenval::is_procar(path) {
         eigenval::parse_cancellable(path, fat, cancelled)
     } else if vasprun::sniff(path) {
         vasprun_bands::parse_cancellable(path, fat, cancelled)
+    } else if qe_bands::sniff(path) {
+        qe_bands::parse_cancellable(path, fat, cancelled)
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "not a band-structure file CView reads (VASP vasprun.xml, EIGENVAL or PROCAR)",
+            "not a band-structure file CView reads (VASP vasprun.xml, EIGENVAL, PROCAR; Quantum ESPRESSO XML or bands.x output)",
         ))
     }
 }
 
-/// The band file to open for the run in `dir`: the newest vasprun.xml, else
-/// the EIGENVAL, else the PROCAR.
+/// The band file to open for the run in `dir`: the newest VASP vasprun.xml,
+/// else EIGENVAL/PROCAR, else a Quantum ESPRESSO bands XML or `bands.x` file.
 pub fn find_bands_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut xml: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
@@ -320,8 +326,11 @@ pub fn find_bands_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
         .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
         .collect();
     xml.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let plain = ["EIGENVAL", "PROCAR"].map(|n| dir.join(n)).into_iter().find(|p| is_bands_file(&p.to_string_lossy()));
-    xml.into_iter().next().map(|f| f.1).or(plain)
+    let plain = ["EIGENVAL", "PROCAR"]
+        .map(|n| dir.join(n))
+        .into_iter()
+        .find(|p| eigenval::is_eigenval(&p.to_string_lossy()) || eigenval::is_procar(&p.to_string_lossy()));
+    xml.into_iter().next().map(|f| f.1).or(plain).or_else(|| qe_bands::find_bands_in(dir))
 }
 
 /// Read a density of states, whichever code wrote it.
@@ -339,36 +348,56 @@ pub fn load_dos_cancellable(path: &str, cancelled: &dyn Fn() -> bool) -> std::io
         doscar::parse(path).map(Some)
     } else if sprkkr_dos::sniff(path) {
         sprkkr_dos::parse(path).map(Some)
+    } else if qe_dos::sniff(path) {
+        qe_dos::parse(path).map(Some)
     } else if vasprun::sniff(path) {
         vasprun_dos::parse_cancellable(path, cancelled)
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "not a density-of-states file CView reads (VASP DOSCAR or vasprun.xml, SPR-KKR .dos)",
+            "not a density-of-states file CView reads (VASP DOSCAR or vasprun.xml, SPR-KKR .dos, Quantum ESPRESSO .dos / .pdos_tot)",
         ))
     }
 }
 
-/// DOS files in `dir`: `DOSCAR*` and SPR-KKR `*.dos` (except `*_SCFSTART.dos`,
-/// written at the start of an SCF run, not by TASK DOS), newest first, then
-/// `*vasprun*.xml`, newest first (it may hold a DOS; reading it tells).
+/// DOS files in `dir`: `DOSCAR*`, SPR-KKR `*.dos` (except `*_SCFSTART.dos`,
+/// written at the start of an SCF run, not by TASK DOS), and Quantum ESPRESSO
+/// `dos.x` (`*.dos` / `*.dat`) newest first; then QE `*.pdos_tot`, bare QE
+/// `*.pdos_atm#*`, and `*vasprun*.xml` (it may hold a DOS; reading it tells).
 pub fn find_dos_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut found: Vec<(bool, std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
+    let mut found: Vec<(u8, std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
             let name = p.file_name()?.to_string_lossy().to_string();
             let path = p.to_string_lossy();
             // "DOSCAR_OPT": the DOS of a KPOINTS_OPT path, not the crystal's.
             if name.contains("_OPT") {
                 return None;
             }
-            let dos_file = (name.starts_with("DOSCAR") && doscar::sniff(&path))
-                || (name.ends_with(".dos") && !name.ends_with("_SCFSTART.dos") && sprkkr_dos::sniff(&path));
-            let xml = !dos_file && name.contains("vasprun") && name.ends_with(".xml") && vasprun::sniff(&path);
-            (dos_file || xml).then(|| (xml, e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+            let rank = if (name.starts_with("DOSCAR") && doscar::sniff(&path))
+                || (name.ends_with(".dos")
+                    && !name.ends_with("_SCFSTART.dos")
+                    && (sprkkr_dos::sniff(&path) || qe_dos::sniff_dos(&path)))
+                || (name.ends_with(".dat") && qe_dos::sniff_dos(&path))
+            {
+                0u8
+            } else if name.ends_with(".pdos_tot") && qe_dos::sniff_pdos_tot(&path) {
+                1u8
+            } else if name.contains(".pdos_atm#") && qe_dos::sniff_pdos_atm(&path) {
+                2u8
+            } else if name.contains("vasprun") && name.ends_with(".xml") && vasprun::sniff(&path) {
+                3u8
+            } else {
+                return None;
+            };
+            let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            Some((rank, mtime, p))
         })
         .collect();
     found.sort_by_key(|f| (f.0, std::cmp::Reverse(f.1)));
