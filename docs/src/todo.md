@@ -72,10 +72,10 @@ open an issue before starting on one so work isn't duplicated.
   per orbital; totals and moments from VASP's running count.
 - [x] VASP DOS from `vasprun.xml` (streamed, stops at `</dos>`).
 - [x] Plots in a **matplotlib style** (`.mplstyle`: matplotlib defaults,
-  seaborn, SciencePlots science/nature, the user's stylelib) — DOS.
+  seaborn, SciencePlots science/nature, the user's stylelib).
 - [x] One plot layer for all line plots (`rendering/plot.rs`), with
   **Matplotlib Script** export (the same figure as a matplotlib script + CSV).
-- [ ] Move the XRD pattern onto the plot layer, then drop the `plotters` crate.
+- [x] XRD pattern on the plot layer; the `plotters` crate is gone.
 - [ ] The same styles for the Charge Density 2D slice plots (the plot
   layer's heatmap and colour bar, as the spectral function uses).
 - [ ] Ship matplotlib's DejaVu Sans/Serif with CView so styles render with

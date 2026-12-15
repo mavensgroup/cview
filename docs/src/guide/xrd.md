@@ -41,7 +41,15 @@ In powder diffraction, symmetry-equivalent planes (e.g., $(100)$ and $(010)$ in 
 ### 6. Match with Experiment
 You can load the experimental ascii/xlsx file to compare the xrd using the "`Load Experiment`" button.
 
+## The plot
+Set the $2\theta$ range, peak width and wavelength, then press **Recalculate**. The simulated pattern is scaled so its highest point is 100 %. A measured pattern is scaled to its own maximum and drawn under it.
+
+Peaks above 1.5 % carry their $(h\,k\,l)$. Where peaks crowd, the strongest keeps its label and the ones beside it go without; narrow the $2\theta$ range to see them.
+
+The figure follows the plot style set in **Preferences → Export / Plot** (see [Plot style](dos.md#plot-style)), including its size. **Save Figure…** writes it as PDF, SVG or PNG, chosen by the file's extension.
+
 ## Settings
+* **FWHM**: Width of the simulated peaks (Gaussian, the same at every angle); $0.2^\circ$ by default.
 * **Wavelength**: Defaults to Cu K$\alpha_1$ ($1.5406 Å$), but is editable in the XRD tab.
 * **Range**: Defaults to $10^\circ$ to $90^\circ$ $2\theta$; both limits are editable.
 * **Filtering**: Peaks with intensity $\leq 10^{-4}$ relative to the maximum are discarded to reduce noise.

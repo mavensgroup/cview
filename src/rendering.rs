@@ -15,6 +15,7 @@ pub mod polyhedra_lighting;
 pub mod primitives;
 pub mod scene;
 pub mod sprite_cache;
+pub mod xrd_plot;
 
 // Re-export specific functions to keep the API clean for the rest of the app
 pub use export::setup_drawing;

@@ -8,8 +8,8 @@
 // (`rendering::mpl_style`, read from `.mplstyle` files); nothing here sets a
 // figure size, a font or a colour of its own.
 //
-// DOS builds a `Plot` (`dos_plot::plot`); band structures and spectral
-// functions are meant to do the same.
+// DOS, band structures, spectral functions and XRD patterns each build a
+// `Plot` (`dos_plot`, `band_plot`, `bsf_plot`, `xrd_plot`).
 
 use crate::rendering::mpl_style::{self as mpl, Align, Rgba, Style, TickDir};
 use gtk4::cairo;
@@ -135,6 +135,18 @@ pub struct Heatmap {
     pub cmap: String,
 }
 
+/// Text written upwards from a data point, such as the (h k l) of a
+/// diffraction peak.
+#[derive(Clone, Debug)]
+pub struct Tag {
+    pub x: f64,
+    pub y: f64,
+    pub text: String,
+}
+
+/// Gap between a point and its tag, pt.
+const TAG_GAP: f64 = 3.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Corner {
     UpperLeft,
@@ -160,6 +172,10 @@ pub struct Plot {
     /// minor x ticks then.
     pub xticks: Option<Vec<(f64, String)>>,
     pub notes: Vec<(String, Corner)>,
+    /// Tags, the important ones first: one without its own width free of
+    /// earlier ones is left out (a weak peak's would cross the strong
+    /// peak beside it).
+    pub tags: Vec<Tag>,
     /// One line per entry in the script's header comment.
     pub provenance: Vec<String>,
     /// A heatmap under the lines (matplotlib draws meshes at zorder 1).
@@ -281,6 +297,23 @@ fn nearest(xs: &[f64], x: f64) -> usize {
     } else {
         k - 1
     }
+}
+
+/// x, y, width, height, pt.
+type Rect = (f64, f64, f64, f64);
+
+/// The tags there is room for in `f`, each with its box.
+fn placed_tags<'a>(cr: &cairo::Context, p: &'a Plot, st: &Style, f: &Frame) -> Vec<(&'a Tag, Rect)> {
+    let mut placed: Vec<(&Tag, Rect)> = Vec::new();
+    for t in p.tags.iter().filter(|t| (f.x_min..=f.x_max).contains(&t.x) && (f.y_min..=f.y_max).contains(&t.y)) {
+        let (len, width, _) = mpl::extents(&mpl::layout(cr, &mpl::escape(&t.text), &st.font_family, st.xtick.label_size));
+        let b = (f.x(t.x) - width / 2.0, f.y(t.y) - TAG_GAP - len, width, len);
+        let clear = placed.iter().all(|(_, o)| b.0 >= o.0 + o.2 || o.0 >= b.0 + b.2);
+        if clear && b.0 >= f.left && b.0 + b.2 <= f.right && b.1 >= f.top {
+            placed.push((t, b));
+        }
+    }
+    placed
 }
 
 /// Draw the figure (the style's `figure.figsize`, in pt, from the origin).
@@ -945,6 +978,10 @@ fn draw_panel(cr: &cairo::Context, p: &Plot, st: &Style, a: Axes, hover: Option<
         let top = if *corner == Corner::UpperLeft { y } else { y - th };
         obstacles.push((f.left + inset, top, tw, th));
     }
+    for (t, b) in placed_tags(cr, p, st, &f) {
+        mpl::text(cr, &mpl::escape(&t.text), fam, st.xtick.label_size, st.text_color, f.x(t.x), f.y(t.y) - TAG_GAP, Align::Start, Align::Center, true);
+        obstacles.push(b);
+    }
 
     // --- Legend.
     let entries = legend_entries(p, st);
@@ -1369,15 +1406,18 @@ pub fn script_row(panels: &[Plot], titles: &[String], st: &Style, style_spec: &s
 
     // Where CView put each legend (loc "best" resolved), so matplotlib,
     // whose own search ignores the notes, puts it in the same place.
-    let chosen: Vec<Option<&'static str>> = if st.legend.loc == "best" {
-        cairo::RecordingSurface::create(cairo::Content::ColorAlpha, None)
-            .ok()
-            .and_then(|surface| cairo::Context::new(&surface).ok())
-            .map(|cr| draw_row(&cr, panels, titles, st, None).into_iter().map(|f| f.legend).collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    // Likewise the tags CView had room for.
+    let (mut chosen, mut tags): (Vec<Option<&'static str>>, Vec<Vec<&Tag>>) = Default::default();
+    if st.legend.loc == "best" || panels.iter().any(|p| !p.tags.is_empty()) {
+        let surface = cairo::RecordingSurface::create(cairo::Content::ColorAlpha, None).ok();
+        if let Some(cr) = surface.and_then(|s| cairo::Context::new(&s).ok()) {
+            let frames = draw_row(&cr, panels, titles, st, None);
+            tags = panels.iter().zip(&frames).map(|(p, f)| placed_tags(&cr, p, st, f).into_iter().map(|t| t.0).collect()).collect();
+            if st.legend.loc == "best" {
+                chosen = frames.iter().map(|f| f.legend).collect();
+            }
+        }
+    }
 
     let styles = mpl::matplotlib_names(style_spec);
     let needs_scienceplots = styles.iter().any(|s| s == "science" || s == "nature");
@@ -1527,6 +1567,15 @@ pub fn script_row(panels: &[Plot], titles: &[String], st: &Style, style_spec: &s
                  ax.annotate({}, (0, {y}), xycoords=\"axes fraction\", xytext=(pad, {dy}), textcoords=\"offset fontsize\",\n\
                  \x20           va=\"{va}\", fontsize=plt.rcParams[\"legend.fontsize\"])\n",
                 py(&mathtext(&mpl::escape(text))),
+            ));
+        }
+        for t in tags.get(pi).into_iter().flatten() {
+            s.push_str(&format!(
+                "ax.annotate({}, ({}, {}), xytext=(0, {TAG_GAP}), textcoords=\"offset points\", rotation=90,\n\
+                 \x20           ha=\"center\", va=\"bottom\", fontsize=plt.rcParams[\"xtick.labelsize\"])\n",
+                py(&mathtext(&mpl::escape(&t.text))),
+                pyf(t.x),
+                pyf(t.y)
             ));
         }
         s.push_str(&format!("ax.set_xlim({}, {})\n", pyf(p.xlim.0), pyf(p.xlim.1)));

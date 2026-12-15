@@ -587,7 +587,7 @@ fn plot_style_section(state: Rc<RefCell<AppState>>) -> gtk::Box {
         "Plots follow a matplotlib style, named as in plt.style.use: default, seaborn-v0_8, science, \
          nature (SciencePlots), a style in {stylelib}, or a .mplstyle file. Separate several with commas \
          to combine them, as in \"science, nature\". Figure size, fonts, lines, ticks and colours all come \
-         from the style. Used by Density of States."
+         from the style. Used by the DOS, band structure, spectral function and XRD plots."
     )));
     note.set_halign(gtk::Align::Start);
     note.add_css_class("dim-label");

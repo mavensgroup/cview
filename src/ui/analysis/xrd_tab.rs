@@ -14,11 +14,9 @@ use std::rc::Rc;
 use crate::io::xrd_exp::{self, ExperimentalData};
 use crate::physics::analysis::xrd::{calculate_pattern, XRDPattern, XRDSettings};
 
-use cairo::{Context, PdfSurface};
-use plotters::backend::DrawingBackend;
-use plotters::prelude::*;
-use plotters::style::full_palette::GREY;
-use plotters_cairo::CairoBackend;
+use crate::rendering::mpl_style::Style;
+use crate::rendering::{plot, xrd_plot};
+use crate::utils::console;
 
 // Calamine imports
 use calamine::{open_workbook_auto, Data, Reader};
@@ -27,111 +25,26 @@ struct PlotState {
     peaks: Option<Vec<XRDPattern>>,
     exp_data: Option<ExperimentalData>,
     settings: XRDSettings,
+    /// What is drawn, built from the three above.
+    plot: Option<plot::Plot>,
+    /// The style of Preferences → Export / Plot, under its name there.
+    style: (String, Style),
 }
 
-fn draw_xrd_chart<DB: DrawingBackend>(
-    root: &plotters::drawing::DrawingArea<DB, plotters::coord::Shift>,
-    peaks: &Vec<XRDPattern>,
-    exp_data: &Option<ExperimentalData>,
-    settings: &XRDSettings,
-) -> Result<(), std::boxed::Box<dyn std::error::Error>>
-where
-    DB::ErrorType: 'static,
-{
-    // 1. Generate Raw Simulated Curve (Gaussian convolution)
-    let sigma = settings.smoothing / 2.355;
-    let step = 0.05;
-    let mut raw_curve = Vec::new();
-    let mut t = settings.min_2theta;
+impl PlotState {
+    fn rebuild(&mut self) {
+        let measured = self.exp_data.as_ref().map(|e| (e.name.as_str(), e.points.as_slice()));
+        self.plot = self.peaks.as_ref().map(|p| xrd_plot::plot(p, measured, &self.settings));
+    }
 
-    while t <= settings.max_2theta {
-        let mut i_sum = 0.0;
-        for p in peaks {
-            let x = t - p.two_theta;
-            if x.abs() < 5.0 * sigma {
-                i_sum += p.intensity * f64::exp(-0.5 * (x / sigma).powi(2));
-            }
+    /// The style as Preferences has it now.
+    fn follow_style(&mut self, spec: &str) {
+        if self.style.0 != spec {
+            self.style = (spec.to_string(), crate::ui::dos_window::load_style(spec));
         }
-        raw_curve.push((t, i_sum));
-        t += step;
     }
-
-    // 2. NORMALIZE Simulation to 0-100%
-    let max_sim = raw_curve.iter().map(|(_, y)| *y).fold(0.0f64, f64::max);
-    let scale = if max_sim > 1e-6 { 100.0 / max_sim } else { 1.0 };
-    let sim_curve: Vec<(f64, f64)> = raw_curve.into_iter().map(|(t, i)| (t, i * scale)).collect();
-
-    // 3. Draw Chart Frame
-    root.fill(&WHITE)?;
-
-    let mut chart = ChartBuilder::on(root)
-        .caption("XRD Pattern Comparison", ("sans-serif", 26).into_font())
-        .margin(20)
-        .x_label_area_size(55)
-        .y_label_area_size(65)
-        .build_cartesian_2d(settings.min_2theta..settings.max_2theta, 0.0..115.0)?;
-
-    // 4. CONFIGURE MESH (Fixed)
-    chart
-        .configure_mesh()
-        // Sets the font for the numbers (10, 20, 30...)
-        .label_style(("sans-serif", 18).into_font())
-        // Sets the font for "2θ (deg)" and "Intensity (%)"
-        .axis_desc_style(("sans-serif", 22).into_font())
-        .x_desc("2θ (deg)")
-        .y_desc("Intensity (%)")
-        .draw()?;
-
-    // 5. Draw Experimental Data
-    if let Some(data) = exp_data {
-        let label_name = format!("Exp: {}", data.name);
-
-        chart
-            .draw_series(LineSeries::new(
-                data.points
-                    .iter()
-                    .map(|(x, y)| (*x, *y))
-                    .filter(|(x, _)| *x >= settings.min_2theta && *x <= settings.max_2theta),
-                &GREY,
-            ))?
-            .label(label_name)
-            .legend(|(x, y)| PathElement::new(vec![(x, y), (x + 20, y)], GREY));
-    }
-
-    // 6. Draw Simulation
-    chart
-        .draw_series(LineSeries::new(sim_curve, RED.stroke_width(2)))?
-        .label("Simulation")
-        .legend(|(x, y)| PathElement::new(vec![(x, y), (x + 20, y)], RED));
-
-    // 7. Draw Peak Labels
-    let visible_peaks: Vec<&XRDPattern> = peaks
-        .iter()
-        .filter(|p| {
-            p.two_theta >= settings.min_2theta
-                && p.two_theta <= settings.max_2theta
-                && p.intensity > 1.5
-        })
-        .collect();
-
-    chart.draw_series(visible_peaks.iter().enumerate().map(|(i, p)| {
-        let (h, k, l) = p.hkl[0];
-        let label = format!("({} {} {})", h, k, l);
-        let y_offset = if i % 2 == 0 { -20 } else { -35 };
-
-        EmptyElement::at((p.two_theta, p.intensity))
-            + Text::new(label, (0, y_offset), ("sans-serif", 14).into_font())
-    }))?;
-
-    chart
-        .configure_series_labels()
-        .label_font(("sans-serif", 16).into_font())
-        .background_style(WHITE.mix(0.8))
-        .border_style(BLACK)
-        .draw()?;
-
-    Ok(())
 }
+
 pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
     let root = gtk4::Box::new(Orientation::Horizontal, 15);
     root.set_margin_top(15);
@@ -143,6 +56,8 @@ pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
         peaks: None,
         exp_data: None,
         settings: XRDSettings::default(),
+        plot: None,
+        style: Default::default(),
     }));
 
     // LEFT PANE (Plot)
@@ -204,7 +119,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
     let btn_load_exp = Button::with_label("Load Experiment");
     right_pane.append(&btn_load_exp);
 
-    let btn_export = Button::with_label("Export PDF");
+    let btn_export = Button::with_label("Save Figure\u{2026}");
     right_pane.append(&btn_export);
 
     root.append(&right_pane);
@@ -212,23 +127,31 @@ pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
     // LOGIC
     let ps = plot_state.clone();
 
-    drawing_area.set_draw_func(move |_, ctx, w, h| {
-        let state = ps.borrow();
-        if let Some(peaks) = &state.peaks {
-            let backend = CairoBackend::new(ctx, (w as u32, h as u32)).unwrap();
-            let root = backend.into_drawing_area();
-            draw_xrd_chart(&root, peaks, &state.exp_data, &state.settings).unwrap();
+    let st_draw = state.clone();
+    drawing_area.set_draw_func(move |_, cr, w, h| {
+        let mut ps = ps.borrow_mut();
+        if let Ok(st) = st_draw.try_borrow() {
+            ps.follow_style(&st.config.plot_style);
+        }
+        let (w, h) = (w as f64, h as f64);
+        if let Some(p) = &ps.plot {
+            // The figure at its own proportions, scaled to fit.
+            cr.set_source_rgb(0.82, 0.82, 0.82);
+            cr.paint().ok();
+            let (fw, fh) = ps.style.1.size_pt();
+            let k = ((w - 24.0) / fw).min((h - 24.0) / fh).max(0.01);
+            cr.translate((w - k * fw) / 2.0, (h - k * fh) / 2.0);
+            cr.scale(k, k);
+            plot::draw(cr, p, &ps.style.1, None);
         } else {
-            let backend = CairoBackend::new(ctx, (w as u32, h as u32)).unwrap();
-            let root = backend.into_drawing_area();
-            root.fill(&WHITE).unwrap();
-            let style = TextStyle::from(("sans-serif", 20).into_font()).color(&BLACK);
-            root.draw_text(
-                "Click 'Recalculate' to Simulate",
-                &style,
-                (w / 2 - 140, h / 2),
-            )
-            .unwrap();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.paint().ok();
+            cr.set_source_rgb(0.4, 0.4, 0.4);
+            cr.set_font_size(14.0);
+            let msg = "Click 'Recalculate' to simulate";
+            let tw = cr.text_extents(msg).map(|e| e.width()).unwrap_or(0.0);
+            cr.move_to((w - tw) / 2.0, h / 2.0);
+            cr.show_text(msg).ok();
         }
     });
 
@@ -238,6 +161,10 @@ pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
     let da_calc = drawing_area.clone();
 
     let refresh_plot = Rc::new(move || {
+        if spin_max.value() <= spin_min.value() {
+            console::log_warn("XRD: the 2\u{3b8} range needs a max above its min");
+            return;
+        }
         let mut ps = ps_calc.borrow_mut();
         ps.settings.min_2theta = spin_min.value();
         ps.settings.max_2theta = spin_max.value();
@@ -250,6 +177,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
         if let Some(structure) = &tab.structure {
             let peaks = calculate_pattern(structure, &ps.settings);
             ps.peaks = Some(peaks);
+            ps.rebuild();
             da_calc.queue_draw();
         }
     });
@@ -297,13 +225,16 @@ pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
 
                         match result {
                             Ok(data) => {
-                                crate::utils::console::log_info(&format!(
+                                console::log_info(&format!(
                                     "Loaded: {} with {} points", data.name, data.points.len()
                                 ));
-                                ps_exp.borrow_mut().exp_data = Some(data);
+                                let mut ps = ps_exp.borrow_mut();
+                                ps.exp_data = Some(data);
+                                ps.rebuild();
+                                drop(ps);
                                 da_exp.queue_draw();
                             },
-                            Err(e) => crate::utils::console::log_error(
+                            Err(e) => console::log_error(
                                 &format!("Error loading experiment: {}", e)
                             ),
                         }
@@ -315,44 +246,33 @@ pub fn build(state: Rc<RefCell<AppState>>) -> gtk4::Box {
         crate::utils::file_chooser::show(&native);
     });
 
-    // Export PDF
+    // Save Figure
     let ps_export = plot_state.clone();
-
+    let page = root.downgrade();
     btn_export.connect_clicked(move |_| {
-        let ps = ps_export.borrow();
-        if let Some(peaks) = &ps.peaks {
-            let native = FileChooserNative::new(
-                Some("Export PDF"),
-                None::<&gtk4::Window>,
-                FileChooserAction::Save,
-                Some("Save"),
-                Some("Cancel"),
-            );
-            native.set_current_name("xrd_comparison.pdf");
-
-            let peaks_ex: Vec<XRDPattern> = peaks.clone();
-            let exp_ex: Option<ExperimentalData> = ps.exp_data.clone();
-            let settings_ex: XRDSettings = ps.settings.clone();
-
-            native.connect_response(move |d, resp| {
-                if resp == ResponseType::Accept {
-                    if let Some(f) = d.file() {
-                        if let Some(p) = f.path() {
-                            let w = 800.0;
-                            let h = 600.0;
-                            let surf = PdfSurface::new(w, h, &p).expect("PDF Error");
-                            let ctx = Context::new(&surf).expect("Context Error");
-                            let backend = CairoBackend::new(&ctx, (w as u32, h as u32)).unwrap();
-                            let root = backend.into_drawing_area();
-                            draw_xrd_chart(&root, &peaks_ex, &exp_ex, &settings_ex).unwrap();
-                            surf.finish();
-                            crate::utils::console::log_info("XRD PDF saved.");
-                        }
-                    }
-                }
-            });
-            crate::utils::file_chooser::show(&native);
+        if ps_export.borrow().plot.is_none() {
+            return;
         }
+        let win = page.upgrade().and_then(|p| p.root()).and_downcast::<gtk4::Window>();
+        let native = FileChooserNative::new(
+            Some("Save XRD Figure (.pdf, .svg or .png)"),
+            win.as_ref(),
+            FileChooserAction::Save,
+            Some("Save"),
+            Some("Cancel"),
+        );
+        native.set_current_name("xrd.pdf");
+        let ps = ps_export.clone();
+        native.connect_response(move |d, resp| {
+            let Some(path) = d.file().and_then(|f| f.path()).filter(|_| resp == ResponseType::Accept) else { return };
+            let ps = ps.borrow();
+            let Some(p) = &ps.plot else { return };
+            match plot::save(&path, p, &ps.style.1) {
+                Ok(()) => console::log_info(&format!("Saved {}", path.display())),
+                Err(e) => console::log_error(&format!("Could not save {}: {e}", path.display())),
+            }
+        });
+        crate::utils::file_chooser::show(&native);
     });
 
     root
