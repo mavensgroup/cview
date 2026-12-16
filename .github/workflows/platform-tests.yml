@@ -1,0 +1,49 @@
+name: Platform tests
+
+# The test suite on Windows and macOS (ci.yml runs it on Linux).
+on:
+  push:
+    tags: ['test-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-rust
+      - name: Tests
+        env:
+          PKG_CONFIG_PATH: /ucrt64/lib/pkgconfig
+          LIBRARY_PATH: /ucrt64/lib
+        run: cargo test --locked --no-fail-fast --target x86_64-pc-windows-gnu
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: brew install gtk4 libadwaita adwaita-icon-theme
+      - name: Tests
+        run: cargo test --locked --no-fail-fast
