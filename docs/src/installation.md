@@ -41,17 +41,19 @@ CView releases may provide ready-to-install packages. Check the release assets f
 
 ---
 
-## <i class="fab fa-apple"></i> macOS (Intel & Apple Silicon)
+## <i class="fab fa-apple"></i> macOS (Apple Silicon)
+
+CView for macOS needs a Mac with Apple Silicon (M1 or later) and macOS 15 or newer. Version 1.3.7 was the last one with a download for Intel Macs.
 
 ### Step-by-Step Installation
 
 1. **Download the disk image**
    - Go to: [**CView Releases**](https://github.com/mavensgroup/cview/releases/latest)
-   - Click on: **`cview-macos.dmg`** (15.9 MB)
+   - Click on: **`cview-macos-arm64.dmg`**
    - The file will download to your Downloads folder
 
 2. **Open the DMG file**
-   - Find `cview-macos.dmg` in Downloads
+   - Find `cview-macos-arm64.dmg` in Downloads
    - Double-click to open it
    - A new window will appear showing the CView icon
 
@@ -131,7 +133,7 @@ CView will also appear in your applications menu.
 | Operating System | File to Download | Size | Installation Method |
 |------------------|------------------|------|---------------------|
 | **Windows 10/11** | `cview-installer.exe` | 19.8 MB | Run installer, click "Next" |
-| **macOS** (Intel/M1/M2/M3) | `cview-macos.dmg` | 15.9 MB | Drag to Applications |
+| **macOS 15+** (Apple Silicon) | `cview-macos-arm64.dmg` | 24 MB | Drag to Applications |
 | **Linux** (any distribution) | `cview.flatpak` | 1.11 MB | `flatpak install` |
 
 **Download from**: [**https://github.com/mavensgroup/cview/releases/latest**](https://github.com/mavensgroup/cview/releases/latest)

@@ -90,9 +90,9 @@ The Setyawan-Curtarolo (SC) convention is used for k-path high-symmetry points. 
 
 ## CI / Release
 
-`.github/workflows/ci.yml` runs the tests and clippy (`-D warnings`) in a Fedora container on pushes to `main` and on pull requests; `release.yml` runs its tests first. `packaging/release-notes/next.md` goes on top of the release notes; rename it after a release.
+`.github/workflows/ci.yml` runs the tests and clippy (`-D warnings`) in a Fedora container on pushes to `main` and on pull requests; `platform-tests.yml` runs the tests on Windows and macOS for `test-v*` tags or by hand; `release.yml` runs its tests first. `packaging/release-notes/next.md` goes on top of the release notes; rename it after a release.
 
-Tagged pushes (`v*`, `test-v*`) trigger `.github/workflows/release.yml` which builds Windows (MSYS2/UCRT64), macOS (.app + .dmg with manual `install_name_tool` lib bundling), and Flatpak (GNOME 49 runtime, manifest at `org.mavensgroup.cview.yml`). Flatpak is the only Linux package.
+Tagged pushes (`v*`, `test-v*`) trigger `.github/workflows/release.yml` which builds Windows (MSYS2/UCRT64), macOS (Apple Silicon, macOS 15+; .app + .dmg with manual `install_name_tool` lib bundling), and Flatpak (GNOME 49 runtime, manifest at `org.mavensgroup.cview.yml`). Flatpak is the only Linux package.
 
 ## Conventions in this codebase
 

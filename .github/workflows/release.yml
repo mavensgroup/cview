@@ -55,8 +55,8 @@ jobs:
 
               xattr -cr /Applications/CView.app
 
-          Download the DMG matching your CPU: `arm64` for Apple Silicon
-          (M1/M2/M3/M4), `x86_64` for Intel Macs.
+          The DMG is for Apple Silicon (M1 and later) with macOS 15 or newer.
+          Intel Macs are not supported.
 
           ### Windows users
 
@@ -162,22 +162,14 @@ jobs:
             cview-installer.exe cview-installer.exe.sha256
 
   # ---------------------------------------------------------------------------
-  # macOS — both architectures.
-  # NOTE: macos-13 was retired on 2025-12-04. `macos-15-intel` is the current
-  # label for x86_64. GitHub plans to end macOS Intel support after the
-  # macos-15 image retires in autumn 2027.
+  # macOS — Apple Silicon only. Homebrew no longer makes packages for Intel,
+  # so a build there compiles all of GTK from source. 1.3.7 was the last
+  # release with an Intel DMG. The bundled Homebrew libraries need the macOS of
+  # the runner: keep LSMinimumSystemVersion below in step with runs-on.
   # ---------------------------------------------------------------------------
   build-macos:
     needs: create-release
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            arch: x86_64
-          - runner: macos-15
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -187,7 +179,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-${{ matrix.arch }}
+          key: macos-arm64
 
       - name: Install Dependencies
         run: brew install gtk4 libadwaita adwaita-icon-theme
@@ -364,7 +356,7 @@ jobs:
               <key>NSHighResolutionCapable</key>
               <true/>
               <key>LSMinimumSystemVersion</key>
-              <string>12.0</string>
+              <string>15.0</string>
           </dict>
           </plist>
           EOF
@@ -373,7 +365,7 @@ jobs:
           codesign --force --deep --sign - "$APP_DIR"
           codesign --verify --verbose "$APP_DIR" || true
 
-          DMG="cview-macos-${{ matrix.arch }}.dmg"
+          DMG="cview-macos-arm64.dmg"
           # hdiutil intermittently fails with "Resource busy" on hosted runners
           # (something still scanning the fresh bundle); retry before failing.
           for attempt in 1 2 3 4 5; do
@@ -394,7 +386,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          DMG="cview-macos-${{ matrix.arch }}.dmg"
+          DMG="cview-macos-arm64.dmg"
           gh release upload "${{ github.ref_name }}" "$DMG" "$DMG.sha256"
 
   # ---------------------------------------------------------------------------
