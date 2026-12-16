@@ -25,6 +25,14 @@ CView automatically detects the file type based on extension and content. You ca
 | **OVF** | `.ovf`, `.omf`, `.ohf` | Magnetization textures from mumax3, OOMMF and Spirit (OVF 1.0 and 2.0, text or binary), one arrow per mesh cell. See [Magnetism](magnetism.md#ovf-files-mumax3-oommf-spirit). |
 | **PDB** | `.pdb`, `.ent` | Protein Data Bank records. Reads the `CRYST1` cell, `ATOM`/`HETATM` sites, occupancies and formal charges; the first `MODEL` only. Files without a real cell load as non-periodic molecules. |
 
+**What CView does with special cases:**
+
+- **CIF with several structures** (several `data_` blocks): the first block with a cell and atoms is opened. The System Log lists the others.
+- **CIF with a space-group symbol or number but no symmetry operations**: the operations are taken from the symbol. If the symbol does not say which origin or setting is meant, CView picks the one that agrees with the chemical formula in the file, and the System Log says which one it used.
+- **CIF coordinates rounded to a few digits** (`0.3333` for 1/3): an atom within 0.05 Å of a symmetry element is put on it, so it is not doubled.
+- **POSCAR/CHGCAR with a negative scale factor**: it is the cell volume in Å³, as in VASP.
+- **A file that is damaged or has no atoms**: CView says what is wrong and opens nothing.
+
 >[!NOTE]
 >**Why LAMMPS, in a DFT-oriented tool?** A LAMMPS dump is, at its core, the same data CView already parses for every other trajectory: a box plus a per-atom coordinate list, one frame after another — structurally the same problem as an Extended XYZ trajectory or a QE `vc-relax` log, just with LAMMPS's own column layout. Reading it slots into the trajectory machinery built for `vasprun.xml`/QE/MD output rather than opening a new area of the code. CView does not run LAMMPS, reads no force-field parameters (only the bond list and masses of a data file), and writes no LAMMPS input — it is a geometry viewer for a dump file someone already produced, exactly as it is for a VASP or QE run.
 

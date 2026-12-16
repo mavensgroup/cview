@@ -28,13 +28,19 @@ pub fn build(state: Rc<RefCell<AppState>>) -> Box {
     root.set_margin_end(15);
 
     let st = state.borrow();
-    let k_result = if let Some(structure) = &st.active_tab().structure {
-        kpath::calculate_kpath(structure)
-    } else {
-        None
-    };
+    let tolerance = st.config.symmetry_tolerance;
+    let structure = st.active_tab().structure.as_ref();
+    let result = structure.ok_or_else(|| "No structure loaded.".to_string()).and_then(|s| kpath::calculate_kpath(s, tolerance));
 
-    if let Some(res) = k_result {
+    let res = match result {
+        Err(e) => {
+            let label = Label::builder().label(&e).wrap(true).hexpand(true).build();
+            root.append(&label);
+            return root;
+        }
+        Ok(res) => res,
+    };
+    {
         // ================= LEFT PANE: 3D Visualization =================
         let left_pane = Box::new(Orientation::Vertical, 5);
         left_pane.set_hexpand(true);
@@ -224,20 +230,35 @@ pub fn build(state: Rc<RefCell<AppState>>) -> Box {
         info_body.append(&info);
         right_pane.append(&surface(&info_body));
 
+        // Coordinates in another cell's basis give wrong bands, silently.
+        if !res.own_cell {
+            let note = Label::builder()
+                .label(
+                    "The cell in this tab is not primitive. These coordinates are for the primitive one: switch with \
+                     Structure > Toggle Primitive/Conventional before saving the structure for the band run.",
+                )
+                .wrap(true)
+                .xalign(0.0)
+                .max_width_chars(34)
+                .build();
+            note.add_css_class("cview-caption");
+            right_pane.append(&note);
+        }
+
         let tv = TextView::builder()
             .monospace(true)
             .editable(false)
             .vexpand(true)
             .build();
 
-        // Generate VASP KPOINTS content.
-        // The comment line warns that coordinates are only valid for the
-        // SC-standardized PRIMITIVE cell (KP-10): running these against the
-        // original input cell gives silently wrong band structures.
+        // The comment line names the cell the coordinates are for (KP-10):
+        // with another one the band structure is silently wrong.
         let mut vasp_str = String::new();
-        vasp_str.push_str(
-            "k-path (Setyawan-Curtarolo) — valid ONLY for the standardized primitive cell (Structure > Toggle Primitive/Conventional)\n",
-        );
+        vasp_str.push_str(if res.own_cell {
+            "k-path (Setyawan-Curtarolo) - valid ONLY for the cell it was made from, saved from CView\n"
+        } else {
+            "k-path (Setyawan-Curtarolo) - valid ONLY for the primitive cell CView gives (Structure > Toggle Primitive/Conventional)\n"
+        });
         vasp_str.push_str(&format!("{KPOINTS_INTERSECTIONS} ! intersections\n"));
         vasp_str.push_str("Line_mode\n");
         vasp_str.push_str("Reciprocal\n");
@@ -269,10 +290,6 @@ pub fn build(state: Rc<RefCell<AppState>>) -> Box {
 
         right_pane.append(&card_txt);
         root.append(&right_pane);
-    } else {
-        root.append(&Label::new(Some(
-            "No structure loaded or symmetry analysis failed.",
-        )));
     }
 
     root

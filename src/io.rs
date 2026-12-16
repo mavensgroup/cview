@@ -2,6 +2,8 @@
 pub mod chgcar;
 pub mod sprkkr_bsf;
 pub mod sprkkr_dos;
+#[cfg(test)]
+mod damage;
 pub mod doscar;
 pub mod eigenval;
 pub mod cif;
@@ -27,6 +29,49 @@ use crate::model::trajectory::{FrameChoice, Trajectory};
 use crate::model::Structure;
 use std::io;
 use std::path::Path;
+
+/// How much to reserve for `n` items when `n` was read from the file. A
+/// damaged count must not become one huge allocation: that aborts the whole
+/// app, and no error handling can catch it. The vector still grows to
+/// whatever the file really holds.
+pub(crate) fn reserve_for(n: usize) -> usize {
+    n.min(1 << 16)
+}
+
+/// The largest atom number accepted where arrays are sized by it before the
+/// atoms are read (QE projections name their atom by number).
+pub(crate) const MAX_ATOM_INDEX: usize = 1_000_000;
+
+/// A count (atoms, values...) as a file writes it. `None` for anything else,
+/// and for a number so large that it can only be damage: sums of counts
+/// would overflow.
+pub(crate) fn count(text: &str) -> Option<usize> {
+    text.parse().ok().filter(|n| *n <= 1_000_000_000_000)
+}
+
+/// Make room for item `index` of a list that the file numbers in order.
+/// Items may repeat or be skipped by a few; a jump is damage, and filling it
+/// with empty items would take all the memory there is.
+pub(crate) fn make_room<T: Default>(list: &mut Vec<T>, index: usize) -> io::Result<()> {
+    if index > list.len() + 16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the file is damaged: number {} follows number {}", index + 1, list.len()),
+        ));
+    }
+    while list.len() <= index {
+        list.push(T::default());
+    }
+    Ok(())
+}
+
+/// Product of sizes read from a file, as an error when it cannot be a size.
+pub(crate) fn checked_size(dims: &[usize]) -> io::Result<usize> {
+    dims.iter()
+        .try_fold(1usize, |n, &d| n.checked_mul(d))
+        .filter(|&n| n <= isize::MAX as usize / 8)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("impossible size in the file: {dims:?}")))
+}
 
 /// SPR-KKR potentials: `.pot`, and the `.pot_new` (or `.pot_old`...) an SCF run
 /// writes. VASP's POTCAR has no extension, so it is not caught here.
@@ -263,21 +308,6 @@ fn write_magmom_beside(path: &str, structure: &Structure) {
     }
 }
 
-#[cfg(test)]
-mod dispatch_tests {
-    use super::is_sprkkr_potential;
-
-    #[test]
-    fn sprkkr_potentials_are_recognised_by_extension() {
-        for ok in ["fealfe2.pot", "fealfe2.pot_new", "a/b/x_scf.pot_old", "x.pot_0"] {
-            assert!(is_sprkkr_potential(ok), "{ok}");
-        }
-        for no in ["potcar", "POTCAR".to_lowercase().as_str(), "x.potato", "x.pdb", "pot", "x.pot.bak"] {
-            assert!(!is_sprkkr_potential(no), "{no}");
-        }
-    }
-}
-
 /// True if `path` is a density-of-states file CView reads (SPR-KKR `.dos`,
 /// VASP DOSCAR, Quantum ESPRESSO `dos.x` / `projwfc.x`), recognised by content.
 pub fn is_dos_file(path: &str) -> bool {
@@ -402,4 +432,19 @@ pub fn find_dos_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect();
     found.sort_by_key(|f| (f.0, std::cmp::Reverse(f.1)));
     found.into_iter().map(|(_, _, p)| p).collect()
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::is_sprkkr_potential;
+
+    #[test]
+    fn sprkkr_potentials_are_recognised_by_extension() {
+        for ok in ["fealfe2.pot", "fealfe2.pot_new", "a/b/x_scf.pot_old", "x.pot_0"] {
+            assert!(is_sprkkr_potential(ok), "{ok}");
+        }
+        for no in ["potcar", "POTCAR".to_lowercase().as_str(), "x.potato", "x.pdb", "pot", "x.pot.bak"] {
+            assert!(!is_sprkkr_potential(no), "{no}");
+        }
+    }
 }

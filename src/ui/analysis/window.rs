@@ -38,13 +38,26 @@ pub fn show_analysis_window(
 
     let notebook = Notebook::new();
 
-    let sym_page = symmetry_tab::build(state.clone());
+    // The band path depends on the symmetry tolerance, set on the first page.
+    let kpath_page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let fill_kpath = {
+        let (page, state) = (kpath_page.downgrade(), state.clone());
+        move || {
+            let Some(page) = page.upgrade() else { return };
+            while let Some(child) = page.first_child() {
+                page.remove(&child);
+            }
+            page.append(&kpath_tab::build(state.clone()));
+        }
+    };
+    fill_kpath();
+
+    let sym_page = symmetry_tab::build(state.clone(), fill_kpath);
     notebook.append_page(&sym_page, Some(&Label::new(Some("Symmetry"))));
 
     let xrd_page = xrd_tab::build(state.clone());
     notebook.append_page(&xrd_page, Some(&Label::new(Some("XRD"))));
 
-    let kpath_page = kpath_tab::build(state.clone());
     notebook.append_page(&kpath_page, Some(&Label::new(Some("Band Path"))));
 
     let voids_page = voids_tab::build(state.clone(), main_notebook);
@@ -53,6 +66,26 @@ pub fn show_analysis_window(
     window.set_child(Some(&notebook));
     notebook.set_current_page(Some(start as u32));
     window.present();
+    if let Some(out) = std::env::var_os("CVIEW_ANALYSIS_SNAPSHOT") {
+        snapshot_when_drawn(&window, &notebook, out.into());
+    }
+}
+
+/// Debugging aid: `CVIEW_ANALYSIS_SNAPSHOT=out.png [CVIEW_ANALYSIS_TAB=2] cview
+/// file` opens this window on the page given (from 0), saves it and quits.
+fn snapshot_when_drawn(window: &Window, notebook: &Notebook, out: std::path::PathBuf) {
+    let page = std::env::var("CVIEW_ANALYSIS_TAB").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+    notebook.set_current_page(Some(page));
+    let window = window.downgrade();
+    gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+        let Some(window) = window.upgrade() else { return };
+        if let Err(e) = crate::ui::trajectory_player::save_window_png(&window, &out) {
+            eprintln!("{}: {e}", out.display());
+        }
+        if let Some(app) = gtk4::gio::Application::default() {
+            app.quit();
+        }
+    });
 }
 
 /// Opens a standalone Charge Density window (CHGCAR only, no notebook).

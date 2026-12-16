@@ -1,36 +1,34 @@
 // src/physics/analysis/kpath.rs
 //
-// Orchestrates k-path calculation:
-//   1. Symmetry detection via moyo → space group + standardized cell
-//   2. Bravais classification + k-point computation (bravais submodule)
-//   3. Brillouin zone wireframe via Voronoi construction (voronoi submodule)
+// The band path of a structure:
+//   1. Symmetry search (analysis::symmetry) → space group, standard cells
+//   2. The Setyawan–Curtarolo cell of that lattice, its Bravais type and
+//      special points (bravais submodule)
+//   3. The points carried to the primitive cell the user will run
+//   4. Brillouin zone wireframe (voronoi submodule)
 //
-// Convention (Setyawan-Curtarolo 2010):
-//   - moyo's conventional-cell parameters are first mapped onto the SC10
-//     conventions (bravais::sc_conventional_params)
-//   - Bravais classification uses those SC-convention parameters
-//   - The reciprocal lattice is built from the SC primitive cell constructed
-//     explicitly per SC10 (bravais::sc_primitive_lattice); k-point fractional
-//     coordinates are in that primitive reciprocal basis
+// The formulas of Setyawan & Curtarolo (2010) hold for their own choice of
+// primitive vectors. The run uses another: the structure's own cell when that
+// is primitive, else the one Structure → Toggle Primitive/Conventional gives.
+// Two primitive cells differ by an integer matrix Q with P_sc = P · Q, and
+// coordinates change as f = Q⁻ᵀ · f_sc.
 
 use super::bravais;
+use super::symmetry::SearchCell;
 use super::voronoi;
-use crate::model::elements::get_atomic_number;
 use crate::model::structure::Structure;
-use crate::utils::linalg::{cart_to_frac, lattice_to_matrix3};
-use moyo::base::{AngleTolerance, Cell, Lattice};
 use moyo::data::Setting;
 use moyo::MoyoDataset;
 use nalgebra::{Matrix3, Vector3};
 
-// Unified application-wide symmetry tolerance (KP-12/SY-2): kpath must
-// agree with the symmetry tab and cell conversion about the space group.
-use super::symmetry::SYMPREC;
+const TWO_PI: f64 = 2.0 * std::f64::consts::PI;
 
 #[derive(Debug, Clone)]
 pub struct KPoint {
     pub label: String,
+    /// In the basis `KPathResult::rec_lattice`: what a KPOINTS file holds.
     pub coords_frac: [f64; 3],
+    /// Å⁻¹, with 2π.
     pub coords_cart: [f64; 3],
 }
 
@@ -42,51 +40,65 @@ pub struct KPathResult {
     pub kpoints: Vec<KPoint>,
     pub path_segments: Vec<Vec<KPoint>>,
     pub bz_lines: Vec<([f64; 3], [f64; 3])>,
+    /// Reciprocal vectors (columns, with 2π) of the cell the fractional
+    /// coordinates are for (see `own_cell`).
     pub rec_lattice: Matrix3<f64>,
+    /// That cell is the structure's own, which is primitive. When false it is
+    /// the standard primitive cell (`convert_structure(.., Primitive)`).
+    pub own_cell: bool,
 }
 
-pub fn calculate_kpath(structure: &Structure) -> Option<KPathResult> {
-    // 1. Convert input structure to Moyo cell
-    //    lattice_to_matrix3 produces rows = lattice vectors;
-    //    Moyo's Lattice::new expects the same convention.
-    let lat_mat = lattice_to_matrix3(structure.lattice);
+/// The band path of `structure`, with the symmetry it has to within
+/// `tolerance` (Å).
+pub fn calculate_kpath(structure: &Structure, tolerance: f64) -> Result<KPathResult, String> {
+    let input = SearchCell::new(structure)?;
+    let dataset = input.search(tolerance, Setting::Spglib)?;
+    path_of(&input, &dataset)
+}
 
-    let mut positions = Vec::new();
-    let mut numbers = Vec::new();
-
-    for atom in &structure.atoms {
-        let frac = cart_to_frac(atom.position, structure.lattice)?;
-        positions.push(Vector3::from(frac));
-        numbers.push(get_atomic_number(&atom.element));
+/// The special points in the reciprocal basis of the cell given, which may be
+/// any primitive cell of its lattice: first the points themselves, then their
+/// images under the symmetry of the crystal. Empty when the cell is not primitive:
+/// its zone is another one.
+pub fn special_points_of_cell(structure: &Structure, tolerance: f64) -> Vec<([f64; 3], String)> {
+    let Ok(input) = SearchCell::new(structure) else { return Vec::new() };
+    let Ok(dataset) = input.search(tolerance, Setting::Spglib) else { return Vec::new() };
+    let path = match path_of(&input, &dataset) {
+        Ok(p) if p.own_cell => p,
+        _ => return Vec::new(),
+    };
+    let mut points: Vec<([f64; 3], String)> = Vec::new();
+    for k in &path.kpoints {
+        if !points.iter().any(|(_, label)| *label == k.label) {
+            points.push((k.coords_frac, k.label.clone()));
+        }
     }
+    let images: Vec<([f64; 3], String)> = points
+        .iter()
+        .flat_map(|(f, label)| {
+            dataset.operations.iter().map(move |o| {
+                // k·x is unchanged when both are rotated: k' = W⁻ᵀ k. All the
+                // rotations of a group are its inverses too.
+                let w = o.rotation.map(|x| x as f64);
+                ((w.transpose() * Vector3::from(*f)).into(), label.clone())
+            })
+        })
+        .collect();
+    points.extend(images);
+    points
+}
 
-    let moyo_cell = Cell::new(Lattice::new(lat_mat), positions, numbers);
+fn path_of(input: &SearchCell, dataset: &MoyoDataset) -> Result<KPathResult, String> {
+    let number = dataset.number;
 
-    // 2. Symmetry detection
-    let dataset = MoyoDataset::new(
-        &moyo_cell,
-        SYMPREC,
-        AngleTolerance::Default,
-        Setting::Spglib,
-        true,
-    )
-    .ok()?;
-
-    let sg_num = dataset.number;
-    crate::utils::console::log_debug(&format!("[KPATH] Detected Space Group: #{}", sg_num));
-
-    // 3. Lattice parameters from the CONVENTIONAL standardized cell.
-    //    moyo's `Lattice::new` transposes its row-vector input, so the stored
-    //    `basis` already has COLUMNS = lattice vectors — use it directly.
-    let ita_params = bravais::extract_lattice_params(&dataset.std_cell.lattice.basis);
-
-    // 4. Map ITA/spglib conventional parameters onto the SC10 conventions
-    //    (rhombohedral cell for R groups, oblique angle → α for monoclinic,
-    //    A→C permutation for SG 38-41, ordering constraints).
-    let params = bravais::sc_conventional_params(sg_num, &ita_params);
-
+    // moyo's `basis` has COLUMNS = lattice vectors.
+    let cell = bravais::sc_conventional_cell(number, &dataset.std_cell.lattice.basis);
+    let params = bravais::extract_lattice_params(&cell);
+    let bravais_type = bravais::classify(number, &params);
+    let kdata = bravais::compute_kdata(bravais_type, &params);
     crate::utils::console::log_debug(&format!(
-        "[KPATH] SC lattice params: a={:.4}, b={:.4}, c={:.4}, α={:.2}°, β={:.2}°, γ={:.2}°",
+        "[KPATH] space group {number}, {bravais_type:?} ({}): a={:.4}, b={:.4}, c={:.4}, α={:.2}°, β={:.2}°, γ={:.2}°",
+        kdata.label,
         params.a,
         params.b,
         params.c,
@@ -95,73 +107,44 @@ pub fn calculate_kpath(structure: &Structure) -> Option<KPathResult> {
         params.gamma.to_degrees()
     ));
 
-    // 5. Classify Bravais type and compute k-points at runtime
-    let bravais_type = bravais::classify(sg_num, &params);
-    let kdata = bravais::compute_kdata(bravais_type, &params);
-
-    crate::utils::console::log_debug(&format!(
-        "[KPATH] Bravais type: {:?} ({})",
-        bravais_type, kdata.label
-    ));
-
-    // 6. Reciprocal lattice from the explicitly constructed SC primitive cell:
-    //    B = 2π (P^{-1})^T, columns of P / B are direct / reciprocal vectors.
-    //    Building P ourselves (rather than trusting moyo's prim_std_cell to
-    //    match SC10 axis order) keeps the fractional k-point coordinates and
-    //    the reciprocal basis consistent by construction.
-    let prim = bravais::sc_primitive_lattice(bravais_type, &params);
-    let two_pi = 2.0 * std::f64::consts::PI;
-    let rec_lattice = prim.try_inverse()?.transpose() * two_pi;
-
-    // 7. Build k-point list and path segments
-    //    Fractional coords are in the primitive reciprocal basis;
-    //    Cartesian = rec_lattice * frac (columns of rec_lattice are b1, b2, b3).
-    let mut linear_kpoints = Vec::new();
-    let mut path_segments = Vec::new();
-
-    let make_kp = |label: &str| -> Option<KPoint> {
-        let frac = kdata.special_points.get(label)?;
-        let c_vec = rec_lattice * Vector3::from(*frac);
-        Some(KPoint {
-            label: label.to_string(),
-            coords_frac: *frac,
-            coords_cart: [c_vec.x, c_vec.y, c_vec.z],
-        })
-    };
-
-    for segment_labels in &kdata.path {
-        let mut segment_pts = Vec::new();
-        for label in segment_labels {
-            if let Some(kp) = make_kp(label) {
-                segment_pts.push(kp.clone());
-                linear_kpoints.push(kp);
-            }
-        }
-        path_segments.push(segment_pts);
+    let singular = || "The standard cell is singular".to_string();
+    let standard = dataset.prim_std_cell.lattice.basis;
+    // moyo: standard = rotation · input · linear. With |det| = 1 the input
+    // cell holds as much as the primitive one: it is primitive itself.
+    let linear = dataset.prim_std_linear;
+    let own_cell = (linear.determinant().abs() - 1.0).abs() < 1e-3;
+    let mut q = standard.try_inverse().ok_or_else(singular)? * cell * bravais::sc_centring(bravais_type);
+    let mut primitive = standard;
+    if own_cell {
+        q = linear * q;
+        primitive = input.cell.lattice.basis;
     }
+    // Both span the same lattice, so Q is made of integers. If it isn't, the
+    // two cells are not of one lattice and any coordinates would be wrong.
+    let rounded = q.map(f64::round);
+    if (q - rounded).amax() > 0.05 || (rounded.determinant().abs() - 1.0).abs() > 1e-6 {
+        return Err(format!("The band path of space group {number} could not be expressed in the primitive cell"));
+    }
+    let to_primitive = rounded.transpose().try_inverse().ok_or_else(singular)?;
+    let rec_lattice = primitive.try_inverse().ok_or_else(singular)?.transpose() * TWO_PI;
+    // The zone of the shortest vectors: the same zone, found more surely.
+    let rec_sc = (primitive * rounded).try_inverse().ok_or_else(singular)?.transpose() * TWO_PI;
 
-    // 8. Compute BZ wireframe via Voronoi construction
-    let bz_lines = voronoi::compute_bz_wireframe(&rec_lattice);
+    let point = |label: &String| -> Option<KPoint> {
+        let f = to_primitive * Vector3::from(*kdata.special_points.get(label)?);
+        Some(KPoint { label: label.clone(), coords_frac: f.into(), coords_cart: (rec_lattice * f).into() })
+    };
+    let path_segments: Vec<Vec<KPoint>> = kdata.path.iter().map(|s| s.iter().filter_map(point).collect()).collect();
 
-    crate::utils::console::log_debug(&format!(
-        "[KPATH] BZ wireframe: {} edges, {} k-points on path",
-        bz_lines.len(),
-        linear_kpoints.len()
-    ));
-
-    Some(KPathResult {
-        // Show the Hermann-Mauguin symbol, not the opaque hall number.
-        spacegroup_str: format!(
-            "{} ({})",
-            sg_num,
-            super::symmetry::spacegroup_symbol(sg_num)
-        ),
-        number: sg_num,
+    Ok(KPathResult {
+        spacegroup_str: format!("{number} ({})", super::symmetry::spacegroup_symbol(number)),
+        number,
         lattice_type: kdata.label,
-        kpoints: linear_kpoints,
+        kpoints: path_segments.iter().flatten().cloned().collect(),
         path_segments,
-        bz_lines,
+        bz_lines: voronoi::compute_bz_wireframe(&rec_sc),
         rec_lattice,
+        own_cell,
     })
 }
 
@@ -285,7 +268,7 @@ mod tests {
     /// not RHL2 from the hexagonal cell's 90° angles (KP-1).
     #[test]
     fn test_bi2se3_rhl1() {
-        let r = calculate_kpath(&bi2se3()).expect("kpath failed");
+        let r = calculate_kpath(&bi2se3(), 1e-4).expect("kpath failed");
         assert_eq!(r.number, 166);
         assert_eq!(r.lattice_type, "RHL1", "Bi2Se3 must be RHL1");
 
@@ -301,14 +284,16 @@ mod tests {
     /// (α = 90° read from the ITA cell) η = ν = 1/2 and H collapses onto C.
     #[test]
     fn test_zro2_baddeleyite_mcl() {
-        let r = calculate_kpath(&zro2_baddeleyite()).expect("kpath failed");
+        let r = calculate_kpath(&zro2_baddeleyite(), 1e-4).expect("kpath failed");
         assert_eq!(r.number, 14);
         assert_eq!(r.lattice_type, "MCL", "ZrO2 must be MCL");
 
         // SC params (b,a,c,180°-β) = (5.2116, 5.1505, 5.3173, 80.77°)
         // → η = (1 - b cosα/c)/(2 sin²α) = 0.4335, ν = 0.5 - η c cosα/b = 0.4282
         let h = find_kp(&r, "H");
-        assert_frac(h, [0.0, 0.4335, 0.5718], 2e-3);
+        // In SC axes H = (0, η, 1-ν). The primitive cell CView gives is
+        // (a, b, c) = (ITA a, b, c) with β = 99.23° obtuse, so SC's b is -a.
+        assert_frac(h, [-0.4335, 0.0, 0.5718], 2e-3);
         let c = find_kp(&r, "C");
         let dist: f64 = (0..3)
             .map(|i| (h.coords_frac[i] - c.coords_frac[i]).powi(2))
@@ -334,7 +319,7 @@ mod tests {
             [0.25, 0.75, 0.75],
         ];
         let sites: Vec<(&str, [f64; 3])> = frac.iter().map(|f| ("Si", *f)).collect();
-        let r = calculate_kpath(&structure_from_frac(lat, &sites)).expect("kpath failed");
+        let r = calculate_kpath(&structure_from_frac(lat, &sites), 1e-4).expect("kpath failed");
         assert_eq!(r.number, 227);
         assert_eq!(r.lattice_type, "FCC");
 
@@ -362,7 +347,7 @@ mod tests {
             ("Mg", [1.0 / 3.0, 2.0 / 3.0, 0.25]),
             ("Mg", [2.0 / 3.0, 1.0 / 3.0, 0.75]),
         ];
-        let r = calculate_kpath(&structure_from_frac(lat, &sites)).expect("kpath failed");
+        let r = calculate_kpath(&structure_from_frac(lat, &sites), 1e-4).expect("kpath failed");
         assert_eq!(r.number, 194);
         assert_eq!(r.lattice_type, "HEX");
 
@@ -387,7 +372,7 @@ mod tests {
             ("U", [0.5, y + 0.5, 0.25]),
             ("U", [0.5, 0.5 - y, 0.75]),
         ];
-        let r = calculate_kpath(&structure_from_frac(lat, &sites)).expect("kpath failed");
+        let r = calculate_kpath(&structure_from_frac(lat, &sites), 1e-4).expect("kpath failed");
         assert_eq!(r.number, 63);
         assert_eq!(r.lattice_type, "ORCC");
 

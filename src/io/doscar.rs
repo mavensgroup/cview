@@ -57,13 +57,11 @@ pub fn sniff(path: &str) -> bool {
 pub fn species_groups(poscar: &str) -> Option<Vec<(String, usize)>> {
     let lines: Vec<&str> = poscar.lines().collect();
     let names: Vec<&str> = lines.get(5)?.split_whitespace().collect();
-    let counts: Vec<usize> = lines.get(6)?.split_whitespace().map_while(|t| t.parse().ok()).collect();
+    let counts: Vec<usize> = lines.get(6)?.split_whitespace().map_while(super::count).collect();
     if names.is_empty() || names.iter().any(|n| n.parse::<f64>().is_ok()) || counts.len() != names.len() {
         return None;
     }
-    // "Fe_pv" or "Fe/abc" (POTCAR names) → "Fe".
-    let clean = |n: &str| n.split(['_', '/']).next().unwrap_or(n).to_string();
-    Some(names.iter().map(|n| clean(n)).zip(counts).collect())
+    Some(names.iter().map(|n| super::poscar::species_symbol(n)).zip(counts).collect())
 }
 
 /// Species from the CONTCAR or POSCAR beside `doscar` with `n_ions` ions.
@@ -174,7 +172,7 @@ fn read_text(text: &str) -> io::Result<Raw> {
 
     let mut rows = lines.filter(|l| !l.trim().is_empty());
     fn block<'a>(rows: &mut impl Iterator<Item = &'a str>, nedos: usize, what: &str) -> io::Result<Vec<Vec<f64>>> {
-        let mut out = Vec::with_capacity(nedos);
+        let mut out = Vec::with_capacity(super::reserve_for(nedos));
         for k in 0..nedos {
             let l = rows.next().ok_or_else(|| bad(format!("{what}: file ends after {k} of {nedos} energies")))?;
             let v: Option<Vec<f64>> = l.split_whitespace().map(fortran_float).collect();
@@ -224,6 +222,9 @@ pub(crate) fn assemble(raw: Raw, species: Option<&[(String, usize)]>, noncolline
         5 => 2,
         n => return Err(bad(format!("total DOS has {n} columns (expected 3 or 5)"))),
     };
+    if let Some(k) = tot.iter().position(|r| r.len() != tc) {
+        return Err(bad(format!("row {} of the total DOS has {} columns, the first has {tc}", k + 1, tot[k].len())));
+    }
     let energy: Vec<f64> = tot.iter().map(|r| r[0] - ef).collect();
     let file_total: Vec<Vec<f64>> = (0..spins).map(|s| tot.iter().map(|r| r[1 + s]).collect()).collect();
     let integrated: Vec<Vec<f64>> = (0..spins).map(|s| tot.iter().map(|r| r[1 + spins + s]).collect()).collect();
@@ -637,5 +638,11 @@ mod tests {
         assert!(nsw_divisor(&whole, &RunInfo { nsw: Some(99), nelect: Some(8.0) }).is_none());
         assert!(nsw_divisor(&whole, &RunInfo { nsw: Some(99), nelect: None }).is_none());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("DOSCAR", doscar(true, 18, 2).as_bytes());
+        crate::io::damage::check("DOSCAR", doscar(false, 9, 2).as_bytes());
     }
 }

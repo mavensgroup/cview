@@ -473,7 +473,7 @@ mod tests {
         // 0.5, where Cairo's Filter::Good keeps its fast path).
         for d in [1.0f64, 8.0, 8.1, 9.0, 16.0, 17.0, 31.9, 100.0, 511.0] {
             let px = SpriteCache::size_bucket(d);
-            assert!(px >= MIN_SPRITE_PX && px <= MAX_SPRITE_PX, "{d} -> {px}");
+            assert!((MIN_SPRITE_PX..=MAX_SPRITE_PX).contains(&px), "{d} -> {px}");
             assert!(px as f64 >= d, "bucket {px} too small for {d}");
             if d > MIN_SPRITE_PX as f64 {
                 assert!(
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn test_lru_eviction() {
-        let mut cache = SpriteCache::new(0.1); // Very small cache
+        let cache = SpriteCache::new(0.1); // Very small cache
 
         // This would require actual ImageSurface creation
         // Just testing the structure
@@ -514,6 +514,6 @@ mod tests {
     fn test_adaptive_scoring() {
         let cache = SpriteCache::new(200.0);
         let score = cache.efficiency_score();
-        assert!(score >= 0.0 && score <= 100.0);
+        assert!((0.0..=100.0).contains(&score));
     }
 }

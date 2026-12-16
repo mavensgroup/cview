@@ -401,7 +401,7 @@ mod tests {
         let names = vec!["O".to_string(); 4].into_iter().chain(["Ce".to_string()]).collect::<Vec<_>>();
         let at = Vector3::new(10.0, 0.0, 0.0);
         let placements = [(4usize, at), (4, at + Vector3::new(0.0, 5.0, 0.0)), (1, Vector3::zeros())];
-        let set = build_glyph_set(&[b.clone()], &names, &placements, &params(GlyphKind::Orbitals, 0.5), &CancelToken::never()).unwrap();
+        let set = build_glyph_set(std::slice::from_ref(&b), &names, &placements, &params(GlyphKind::Orbitals, 0.5), &CancelToken::never()).unwrap();
         assert_eq!((set.atoms, set.label.as_deref()), (1, Some("Ce f")));
         assert!(set.report.contains("Ce5") && set.report.contains("Cef ↑") && set.report.contains("n = 1.000"));
         // Two images, each reaching 1.5 Å from its atom.

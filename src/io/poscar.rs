@@ -20,10 +20,6 @@ pub fn parse(path: &str) -> io::Result<Structure> {
         io::ErrorKind::InvalidData,
         "Missing scaling factor",
     ))??;
-    let scale: f64 = scale_line
-        .trim()
-        .parse()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid scaling factor"))?;
 
     // 3. Lattice Vectors
     let mut lattice = [[0.0; 3]; 3];
@@ -43,9 +39,10 @@ pub fn parse(path: &str) -> io::Result<Structure> {
             let val: f64 = parts[j].parse().map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, "Invalid float in lattice")
             })?;
-            lattice[i][j] = val * scale;
+            lattice[i][j] = val;
         }
     }
+    let scale = scale_lattice(&scale_line, &mut lattice)?;
 
     // 4. Elements & Counts
     let line_a = lines.next().ok_or(io::Error::new(
@@ -63,7 +60,7 @@ pub fn parse(path: &str) -> io::Result<Structure> {
     if first_char.is_alphabetic() {
         // Line A is Symbols
         for s in parts_a {
-            elements.push(s.to_string());
+            elements.push(species_symbol(s));
         }
         // Read next line for counts
         let line_b = lines.next().ok_or(io::Error::new(
@@ -73,24 +70,27 @@ pub fn parse(path: &str) -> io::Result<Structure> {
         let parts_b: Vec<&str> = line_b.split_whitespace().collect();
         for s in parts_b {
             counts.push(
-                s.parse::<usize>().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "Invalid atom count")
-                })?,
+                super::count(s).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid atom count"))?,
             );
         }
     } else {
         // Line A is Counts (VASP 4 style)
         for s in parts_a {
             counts.push(
-                s.parse::<usize>().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "Invalid atom count")
-                })?,
+                super::count(s).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid atom count"))?,
             );
         }
         // Generate placeholder elements
         for i in 0..counts.len() {
             elements.push(format!("El{}", i + 1));
         }
+    }
+
+    if elements.len() != counts.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} species names but {} atom counts", elements.len(), counts.len()),
+        ));
     }
 
     // 5. Check for "Selective dynamics"
@@ -156,7 +156,7 @@ pub fn parse(path: &str) -> io::Result<Structure> {
                 frac_to_cart([c1, c2, c3], lattice)
             } else {
                 // Scale Cartesian coordinates
-                [c1 * scale, c2 * scale, c3 * scale]
+                [c1 * scale[0], c2 * scale[1], c3 * scale[2]]
             };
 
             atoms.push(Atom {
@@ -185,6 +185,46 @@ pub fn parse(path: &str) -> io::Result<Structure> {
         formula,
         is_periodic: true,
     })
+}
+
+/// Apply a POSCAR's scaling line to its lattice vectors (rows) and return the
+/// factors for x, y and z, which Cartesian positions take too. As in VASP, one
+/// positive number multiplies, a negative one is the cell volume in Å³, and
+/// three positive numbers scale x, y and z separately. Text after the numbers
+/// is a comment.
+pub(crate) fn scale_lattice(line: &str, lattice: &mut [[f64; 3]; 3]) -> io::Result<[f64; 3]> {
+    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
+    let v: Vec<f64> = line.split_whitespace().map_while(|t| t.parse().ok()).collect();
+    let factors = match v[..] {
+        [x, y, z, ..] => [x, y, z],
+        [s, ..] if s < 0.0 => {
+            let volume = crate::utils::linalg::mat3_det(*lattice).abs();
+            if volume < 1e-12 {
+                return Err(bad("the lattice vectors span no volume to scale".into()));
+            }
+            [(-s / volume).cbrt(); 3]
+        }
+        [s, ..] => [s; 3],
+        [] => return Err(bad(format!("Invalid scaling factor '{}'", line.trim()))),
+    };
+    if !factors.iter().all(|f| f.is_finite() && *f > 0.0) {
+        return Err(bad(format!("Invalid scaling factor '{}'", line.trim())));
+    }
+    for row in lattice.iter_mut() {
+        for (x, f) in row.iter_mut().zip(factors) {
+            *x *= f;
+        }
+    }
+    Ok(factors)
+}
+
+/// The element of a species name that also names its potential: "Si_sv",
+/// "Fe_pv/1a2b3c" and "O/d4e5f6" are Si, Fe and O.
+pub(crate) fn species_symbol(name: &str) -> String {
+    match name.split(['_', '/']).next() {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => name.to_string(),
+    }
 }
 
 /// The order a written POSCAR lists the atoms in: grouped by element
@@ -337,6 +377,34 @@ mod tests {
     }
 
     #[test]
+    fn scaling_line_one_number_three_numbers_or_a_volume() {
+        let cube = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]];
+        let run = |line: &str| {
+            let mut l = cube;
+            scale_lattice(line, &mut l).map(|f| (f, l))
+        };
+        let (f, l) = run(" 1.5 ! a comment").unwrap();
+        assert_eq!((f, l[2][2]), ([1.5; 3], 3.0));
+        let (f, l) = run("1.0 2.0 3.0").unwrap();
+        assert_eq!((f, l[0][0], l[1][1], l[2][2]), ([1.0, 2.0, 3.0], 2.0, 4.0, 6.0));
+        let (f, l) = run("-64").unwrap();
+        approx(f[0], 2.0);
+        approx(l[0][0], 4.0);
+        for line in ["0", "0.0", "", "x", "nan", "1 -1 1", "1 0 1"] {
+            assert!(run(line).is_err(), "{line:?}");
+        }
+        let mut flat = [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(scale_lattice("-10", &mut flat).is_err());
+    }
+
+    #[test]
+    fn species_names_of_potentials_are_elements() {
+        for (name, el) in [("Si", "Si"), ("Si_sv", "Si"), ("Si_sv/1a2b3c", "Si"), ("O/1a2b3c", "O"), ("/x", "/x")] {
+            assert_eq!(species_symbol(name), el);
+        }
+    }
+
+    #[test]
     fn parses_vasp4_counts_only_gives_placeholder_elements() {
         // VASP 4 style: no symbol line, so elements become El1, El2, ...
         let f = TmpFile::new(
@@ -398,5 +466,11 @@ mod tests {
         approx(cl.position[0], 2.5);
         approx(cl.position[1], 2.5);
         approx(cl.position[2], 2.5);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("POSCAR", "x\n-64.0\n4 0 0\n0 4 0\n0 0 4\nFe_pv O\n1 2\nSelective dynamics\nDirect\n0 0 0 T T F\n0.5 0.5 0 T T T\n0.5 0 0.5 T T T\n".as_bytes());
+        crate::io::damage::check("a.vasp", "Si O\n1 2 3\n4 0 0\n0 4 0\n0 0 4\n1 2\nCartesian\n0 0 0\n0.5 0.5 0\n0.5 0 0.5\n".as_bytes());
     }
 }

@@ -492,7 +492,7 @@ pub fn extract_slice_hkl(
     let v_range = vmax - vmin;
 
     // Aspect-aware grid: scale dimensions proportionally to physical extents
-    let base_samples = nx.max(ny).max(nz).max(64).min(512);
+    let base_samples = nx.max(ny).max(nz).clamp(64, 512);
     let max_dim = u_range.max(v_range);
     let (n_cols, n_rows) = if max_dim.abs() < 1e-12 {
         (base_samples, base_samples)

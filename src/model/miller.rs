@@ -130,7 +130,7 @@ impl MillerPlane {
     }
 }
 
-fn sort_points_angularly(points: &mut Vec<[f64; 3]>) {
+fn sort_points_angularly(points: &mut [[f64; 3]]) {
     if points.is_empty() {
         return;
     }

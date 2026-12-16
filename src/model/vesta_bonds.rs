@@ -11,6 +11,8 @@
 //
 // GENERATED — do not edit by hand.
 
+// Some lengths happen to be 3.14.
+#[allow(clippy::approx_constant)]
 pub static VESTA_BONDS: [(&str, &str, f64); 914] = [
     ("Ac", "Br", 3.22726),
     ("Ac", "Cl", 3.08646),

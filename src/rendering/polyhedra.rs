@@ -1389,7 +1389,7 @@ mod tests {
             [-1.0, -1.0, -1.0],
         ]);
         let faces = convex_hull_3d([0.0; 3], &pts, &idx);
-        let mut used = vec![false; 8];
+        let mut used = [false; 8];
         for face in &faces {
             for &vi in &face.vertex_atom_indices {
                 used[vi] = true;

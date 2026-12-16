@@ -192,4 +192,11 @@ spin component  2
     fn splits_glued_fields() {
         assert_eq!(numbers("  0.1234-0.0567 -1.0e-02-3"), vec![0.1234, -0.0567, -0.01, -3.0]);
     }
+
+    #[test]
+    fn damaged_blocks_do_not_panic() {
+        crate::io::damage::check_text(BLOCK, |t| {
+            let _ = parse_onsite(t);
+        });
+    }
 }

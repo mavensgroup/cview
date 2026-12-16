@@ -852,4 +852,9 @@ mod tests {
         // Bond length survives the re-centring.
         approx(s.atoms[1].position[0] - s.atoms[0].position[0], 1.35);
     }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("a.pdb", "CRYST1    4.000    4.000    4.000  90.00  90.00  90.00 P 1           1\nHETATM    1  C1  UNL     1       0.000   0.000   0.000  1.00  0.00           C\nHETATM    2  O1  UNL     1       1.200   0.000   0.000  0.50  0.00           O2-\nEND\n".as_bytes());
+    }
 }

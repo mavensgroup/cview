@@ -14,12 +14,10 @@
 
 use crate::model::elements::get_atomic_number;
 use crate::model::{Atom, Structure};
-use crate::physics::analysis::symmetry::SYMPREC;
+use crate::physics::analysis::symmetry::{search, SearchCell};
 use crate::physics::operations::conversion::build_formula;
-use crate::utils::linalg::{cart_to_frac, frac_to_cart, lattice_to_matrix3};
-use moyo::base::{AngleTolerance, Cell, Lattice};
+use crate::utils::linalg::{cart_to_frac, frac_to_cart};
 use moyo::data::{hall_symbol_entry, HallSymbol, Setting};
-use moyo::MoyoDataset;
 use nalgebra::{Matrix3, Vector3};
 use std::collections::HashMap;
 
@@ -473,7 +471,7 @@ pub fn identify_wyckoff<'a>(
 ) -> Option<(&'a Wyckoff, [f64; 3])> {
     let mut order: Vec<&Wyckoff> = positions
         .iter()
-        .filter(|w| orbit_size.map_or(true, |n| w.multiplicity == n))
+        .filter(|w| orbit_size.is_none_or(|n| w.multiplicity == n))
         .collect();
     order.sort_by_key(|w| w.multiplicity);
     order
@@ -515,7 +513,7 @@ pub struct Built {
 }
 
 /// Wrap into [0, 1), sending values that round to 1 to 0.
-fn wrap(x: [f64; 3]) -> [f64; 3] {
+pub(crate) fn wrap(x: [f64; 3]) -> [f64; 3] {
     x.map(|v| {
         let w = v.rem_euclid(1.0);
         if w >= 1.0 - 1e-9 {
@@ -527,7 +525,7 @@ fn wrap(x: [f64; 3]) -> [f64; 3] {
 }
 
 /// `x` moved by whole cells to lie as close as possible to `near`.
-fn unwrap_near(x: [f64; 3], near: [f64; 3]) -> [f64; 3] {
+pub(crate) fn unwrap_near(x: [f64; 3], near: [f64; 3]) -> [f64; 3] {
     [
         x[0] - (x[0] - near[0]).round(),
         x[1] - (x[1] - near[1]).round(),
@@ -537,7 +535,7 @@ fn unwrap_near(x: [f64; 3], near: [f64; 3]) -> [f64; 3] {
 
 /// Minimum-image distance (Å) between two fractional points. Rounding each
 /// component is exact for the short distances this is used for.
-fn min_image_dist(lat: &[[f64; 3]; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn min_image_dist(lat: &[[f64; 3]; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]].map(|v| v - v.round());
     let c = frac_to_cart(d, *lat);
     (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
@@ -733,9 +731,10 @@ pub struct Description {
 /// Describe `structure` for editing: its space group in the standard
 /// setting, the standardized conventional cell and one site per orbit.
 /// Falls back to P1 with every atom when that is not possible (partial
-/// occupancy, a molecule, or no symmetry found).
-pub fn describe(structure: &Structure) -> Description {
-    match describe_symmetric(structure) {
+/// occupancy, a molecule, or no symmetry found). `tolerance` (Å) as in the
+/// Symmetry tab.
+pub fn describe(structure: &Structure, tolerance: f64) -> Description {
+    match describe_symmetric(structure, tolerance) {
         Ok(d) => d,
         Err(note) => describe_p1(structure, note),
     }
@@ -777,7 +776,7 @@ fn describe_p1(structure: &Structure, note: String) -> Description {
     }
 }
 
-fn describe_symmetric(structure: &Structure) -> Result<Description, String> {
+fn describe_symmetric(structure: &Structure, tolerance: f64) -> Result<Description, String> {
     if !structure.is_periodic {
         return Err("The structure is not periodic, so it is listed in P1.".into());
     }
@@ -787,15 +786,9 @@ fn describe_symmetric(structure: &Structure) -> Result<Description, String> {
             .into());
     }
 
-    // Species ids for moyo; an element with mixed oxidation states keeps no
-    // oxidation hint.
-    let mut ids: HashMap<String, i32> = HashMap::new();
+    // An element with mixed oxidation states keeps no oxidation hint.
     let mut ox: HashMap<String, Option<i32>> = HashMap::new();
-    let mut positions = Vec::with_capacity(structure.atoms.len());
-    let mut numbers = Vec::with_capacity(structure.atoms.len());
     for a in &structure.atoms {
-        let next = ids.len() as i32 + 1;
-        let id = *ids.entry(a.element.clone()).or_insert(next);
         ox.entry(a.element.clone())
             .and_modify(|o| {
                 if *o != a.oxidation {
@@ -803,26 +796,14 @@ fn describe_symmetric(structure: &Structure) -> Result<Description, String> {
                 }
             })
             .or_insert(a.oxidation);
-        let f = cart_to_frac(a.position, structure.lattice).ok_or("Singular lattice")?;
-        positions.push(Vector3::from(f));
-        numbers.push(id);
     }
-    let element_of: HashMap<i32, String> = ids.iter().map(|(e, i)| (*i, e.clone())).collect();
-
-    let cell = Cell::new(Lattice::new(lattice_to_matrix3(structure.lattice)), positions, numbers);
-    let fail = |_| "No symmetry could be determined, so the structure is listed in P1.".to_string();
-    let ds = MoyoDataset::new(&cell, SYMPREC, AngleTolerance::Default, Setting::Standard, true)
-        .map_err(fail)?;
+    let fail = |e| format!("No symmetry could be determined ({e}), so the structure is listed in P1.");
+    let input = SearchCell::new(structure).map_err(fail)?;
+    let element_of = &input.elements;
+    let ds = input.search(tolerance, Setting::Standard).map_err(fail)?;
     // Orbits of the standardized cell itself, in the same setting.
     let std = &ds.std_cell;
-    let ds2 = MoyoDataset::new(
-        std,
-        SYMPREC,
-        AngleTolerance::Default,
-        Setting::HallNumber(ds.hall_number),
-        true,
-    )
-    .map_err(fail)?;
+    let ds2 = search(std, tolerance, Setting::HallNumber(ds.hall_number)).map_err(fail)?;
 
     let reps: Vec<usize> = (0..std.positions.len()).filter(|&i| ds2.orbits[i] == i).collect();
     let elements: Vec<String> = reps
@@ -941,7 +922,7 @@ mod tests {
         assert_eq!(b.structure.atoms.len(), 5);
         assert_eq!(b.sites[2].multiplicity, 3);
 
-        let d = describe(&b.structure);
+        let d = describe(&b.structure, 1e-4);
         assert!(d.note.is_none());
         assert_eq!(SettingChoice::from_hall(d.hall_number).unwrap().number, 221);
         assert_eq!(d.sites.len(), 3);
@@ -1098,7 +1079,7 @@ mod tests {
     fn describe_reports_wyckoff_letters() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/excmples/Bi2Se3.cif");
         let Ok(s) = crate::io::load_structure(path) else { return };
-        let d = describe(&s);
+        let d = describe(&s, 1e-4);
         let pos = wyckoff_positions(d.hall_number);
         let names: Vec<String> = d
             .sites
@@ -1147,7 +1128,7 @@ mod example_files {
                 continue;
             }
             let Ok(s) = crate::io::load_structure(path.to_str().unwrap()) else { continue };
-            let d = describe(&s);
+            let d = describe(&s, 1e-4);
             let b = build(d.hall_number, d.params, &d.sites)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             let sg = SettingChoice::from_hall(d.hall_number).unwrap();
@@ -1162,7 +1143,7 @@ mod example_files {
             );
             assert!(b.warnings.is_empty(), "{name}: {:?}", b.warnings);
             if d.note.is_none() {
-                let again = crate::physics::analysis::symmetry::analyze(&b.structure).unwrap();
+                let again = crate::physics::analysis::symmetry::analyze(&b.structure, 1e-4).unwrap();
                 assert_eq!(again.number, sg.number, "{name}");
             } else {
                 assert_eq!(b.structure.atoms.len(), s.atoms.len(), "{name}");

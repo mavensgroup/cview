@@ -4,7 +4,7 @@
 </div>
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Language](https://img.shields.io/badge/rust-1.70%2B-orange.svg)
+![Language](https://img.shields.io/badge/rust-1.87%2B-orange.svg)
 ![GTK4](https://img.shields.io/badge/Toolkit-GTK4-46a946?logo=gtk&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black)
 ![Windows](https://img.shields.io/badge/Windows-fcc624?logo=microsoft&logoColor=white)

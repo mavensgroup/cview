@@ -489,4 +489,9 @@ Bonds
         let other = AtomInfo { ids: Some(vec![1, 2, 3, 4, 6]), mol: None };
         assert!(attach(&mut traj.clone(), &other, Some(&d)).is_err());
     }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("a.data", DATA.as_bytes());
+    }
 }

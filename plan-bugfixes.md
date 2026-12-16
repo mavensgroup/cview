@@ -6,11 +6,17 @@ Every bug marked **reproduced** was run through CView's own library (and the app
 itself where it says so) with the Quantum ESPRESSO work included. Line numbers
 are from that state.
 
+**State:** all fourteen bugs were confirmed on the old code and are fixed on
+`fix/structure-input`. The tests are `tests/structure_input.rs`,
+`tests/kpath_cells.rs`, `tests/no_atoms_left.rs` and the
+`damaged_files_do_not_panic` test of each reader. See *Finished when* for what
+is left.
+
 ## Before starting
 
 - [x] QE work committed and `feat/dft-postprocess` merged into `main` (local).
-- [ ] `git switch -c fix/structure-input` from `main`.
-- [ ] Baseline: `cargo test` passes (389 tests); `cargo clippy` stops on one false
+- [x] `git switch -c fix/structure-input` from `main`.
+- [x] Baseline: `cargo test` passes (389 tests); `cargo clippy` stops on one false
       alarm (3.6).
 
 ## Overview
@@ -381,14 +387,14 @@ few bytes), or grow the vectors while reading with `with_capacity(n.min(65_536))
 only) and `deploy.yml` (docs, tags `d*`).
 
 **Fix:**
-- [ ] `ci.yml` on push and pull request: `cargo test --locked` and `cargo clippy`.
+- [x] `ci.yml` on push and pull request: `cargo test --locked` and `cargo clippy`.
       The runner needs libadwaita 1.4 or newer, so use a Fedora container.
-- [ ] Clippy error: `model/vesta_bonds.rs:236`, `("Dy", "As", 3.14)`, is a bond
+- [x] Clippy error: `model/vesta_bonds.rs:236`, `("Dy", "As", 3.14)`, is a bond
       length, not π. Put `#[allow(clippy::approx_constant)]` on the table.
-- [ ] 21 clippy warnings; fix them, then add `-D warnings`.
-- [ ] `rust-version` is 1.75 but `io/sprkkr.rs:975` uses `std::path::absolute`
+- [x] 21 clippy warnings; fix them, then add `-D warnings`.
+- [x] `rust-version` is 1.75 but `io/sprkkr.rs:975` uses `std::path::absolute`
       (1.79). README says 1.70+. Make all three agree.
-- [ ] Run the tests in `release.yml` before building.
+- [x] Run the tests in `release.yml` before building.
 
 A corruption test is worth keeping: cut files short, delete lines and replace
 numbers with `nan`, `-1` or a huge value, then require that no reader panics. 1,500
@@ -399,16 +405,22 @@ been tested, because 3.5 ended the run first.
 
 # Finished when
 
-- [ ] Every input in this file is a test and passes.
-- [ ] `cargo test` and `cargo clippy` pass in CI.
-- [ ] The corpus audit is rerun. Atom counts will change where 1.2 to 1.5 were
+- [x] Every input in this file is a test and passes.
+- [ ] `cargo test` and `cargo clippy` pass in CI. (They pass in a clean Fedora
+      container with the same steps; GitHub runs them after the first push.)
+- [x] (primary sample; results in `audit_results/FINDINGS.md` §14) The corpus audit is rerun. Atom counts will change where 1.2 to 1.5 were
       wrong: explain each difference, and check whether numbers in the paper move.
-- [ ] Docs updated: `symmetry.md`, `kpath.md`, `visualization.md`, `todo.md`.
-- [ ] Release notes tell users to recheck KPOINTS exported for monoclinic and
+- [x] Docs updated: `symmetry.md`, `kpath.md`, `visualization.md`, `todo.md`.
+- [x] Release notes (`packaging/release-notes/next.md`) tell users to recheck KPOINTS exported for monoclinic and
       base- or face-centred orthorhombic cells, structures from POSCARs with a
       negative scale, and CIFs of the kinds in 1.2 to 1.5.
 
-# To decide
+# Decided (2026-12-16, can still be changed)
+
+The suggested choice was taken for each of the three questions below. Also:
+`rust-version` is 1.87, which nalgebra 0.34 needs; the clippy lints
+`needless_range_loop`, `too_many_arguments` and `type_complexity` are allowed.
+
 
 1. Default symmetry tolerance: 1e-2 Å (suggested) or 1e-3 Å.
 2. KPOINTS: write points for CView's own primitive cell (suggested), or add a

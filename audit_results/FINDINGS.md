@@ -428,3 +428,44 @@ cargo run --release --features audit --bin corpus_audit -- \
 ```
 
 All output is sorted by COD ID so successive runs diff cleanly.
+
+---
+
+## 14. Rerun after the CIF reader was rewritten (2026-12-16)
+
+The tables above describe CView 1.3.7 and earlier and are left as they were
+published. The reader has since been rewritten (`plan-bugfixes.md`, 1.2 to 1.6),
+which also fixes the duplicate test of §4.1. The primary sample was run again:
+the same 1,000 COD IDs, downloaded on 2026-12-16 (COD has revised some of the
+files since), still at symprec 1e-4.
+
+| | Before | After |
+|---|---:|---:|
+| Round trip A, PASS | 902 | 895 |
+| Round trip B, PASS | 714 | 707 |
+| Symmetry undetermined on both sides | 98 | 98 |
+| Files that do not open | 0 | 7 |
+| Detected group = group number in the header | 854 of 972 | 874 of 972 |
+| Found as P1 | 31 | 5 |
+| Different number of atoms | | 33 |
+
+- **The 7 files that do not open** (`3000064`, `3000490`, `3000578`, `6000092`,
+  `6000441`, `6000469`, `6000770`) contain `? ? ? ?` in place of atoms. The old
+  reader made one atom at the origin of that and the round trip "passed". They
+  are the whole drop in PASS.
+- **The other 26 changed atom counts.** Most are older files that name a space
+  group without listing its operations: the old reader kept only the asymmetric
+  unit and found P1. Checked against formula x Z, the new counts agree wherever
+  the file is consistent with itself. Three lost duplicates (`2106635` 28 to 24,
+  `2312629` 20 to 14, `9003654` 327 to 309); `2019361` gained six atoms.
+- **Round trip B has two `COUNT_MISMATCH`** (`2019361`, `2235603`): pairs of
+  partly occupied H about 0.04 Å apart. A POSCAR can't hold the occupancies, so
+  when read again they are two full atoms on one place and become one.
+- **No file that gave its declared group before gives another now.**
+
+For the paper: the PASS counts drop by 7 for a reason that is not a loss, and
+any statement that every file opens needs these 7 named. The space-group numbers
+of §8 improve by 20 files. The extended sample (20,000) was not run again.
+
+CView itself now uses a symmetry tolerance of 0.01 Å by default, set in the
+Symmetry tab; the audit keeps 1e-4 so that it can be compared with §7.

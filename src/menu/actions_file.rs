@@ -102,6 +102,14 @@ fn show_document(ctx: &OpenContext, filename: &str, path: &str, doc: io::Documen
             }
         });
     }
+    if std::env::var_os("CVIEW_ANALYSIS_SNAPSHOT").is_some() {
+        // Debugging aid: open the Analysis window (it saves itself).
+        gtk4::glib::idle_add_local_once(|| {
+            if let Some(app) = gtk4::gio::Application::default() {
+                app.activate_action("analysis_symmetry", None);
+            }
+        });
+    }
     if trajectory.is_some() && std::env::var_os("CVIEW_PLAYER_SNAPSHOT").is_some() {
         // Debugging aid: open the player straight away (it saves itself).
         gtk4::glib::idle_add_local_once(|| {

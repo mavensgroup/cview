@@ -270,17 +270,23 @@ fn read_atoms(
     }
     let only_unwrapped = !has(|c| matches!(c, Col::Wrapped(_) | Col::Scaled(_)));
 
-    let mut ids = Vec::with_capacity(n);
+    // `n` is the file's word for it: grow as the atoms really come.
+    let room = super::reserve_for(n);
+    let mut ids = Vec::with_capacity(room);
     let mut mols = Vec::new();
-    let mut types = Vec::with_capacity(n);
+    let mut types = Vec::with_capacity(room);
     let mut elements = Vec::new();
     let mut masses = Vec::new();
     let nan = [f64::NAN; 3];
-    let (mut wrapped, mut scaled, mut unwrapped, mut scaled_unw) =
-        (vec![nan; n], vec![nan; n], vec![nan; n], vec![nan; n]);
+    let empty = || Vec::with_capacity(room);
+    let (mut wrapped, mut scaled, mut unwrapped, mut scaled_unw): (Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<[f64; 3]>) =
+        (empty(), empty(), empty(), empty());
 
     for k in 0..n {
         let l = next_line(lines, "ATOMS")?;
+        for v in [&mut wrapped, &mut scaled, &mut unwrapped, &mut scaled_unw] {
+            v.push(nan);
+        }
         let mut it = l.split_ascii_whitespace();
         for role in roles {
             let tok = it.next().ok_or_else(|| bad(format!("short atom line: '{}'", l.trim())))?;
@@ -468,5 +474,10 @@ mod tests {
     fn mass_identifies_elements() {
         assert_eq!(element_from_mass(55.85), Some("Fe"));
         assert_eq!(element_from_mass(0.0), None);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("a.dump", format!("{HEAD}ITEM: ATOMS id type xs ys zs ix iy iz\n2 1 0.5 0.5 0.5 0 0 1\n1 2 0 0 0 0 0 0\n{HEAD}ITEM: ATOMS id type x y z\n2 1 0.5 0.5 0.5\n1 2 0 0 0\n").as_bytes());
     }
 }

@@ -322,9 +322,7 @@ fn read(r: impl BufRead, fat: Option<&Fat>, cancelled: &dyn Fn() -> bool) -> io:
                     at = At::Head;
                 } else if t.starts_with("<set comment=\"spin") {
                     spin = set_index(t, "spin").unwrap_or(1).max(1) - 1;
-                    while set.eigen.len() <= spin {
-                        set.eigen.push(Vec::new());
-                    }
+                    super::make_room(&mut set.eigen, spin)?;
                 } else if t.starts_with("<set comment=\"kpoint") {
                     if let Some(s) = set.eigen.get_mut(spin) {
                         s.push(Vec::new());
@@ -389,9 +387,10 @@ fn kpoints_file_labels(file: &Path) -> Vec<([f64; 3], String)> {
         .collect()
 }
 
-/// The lattice's Setyawan–Curtarolo points, when `basis` is their primitive
-/// cell up to a rotation (else empty).
-pub(crate) fn standard_labels(basis: &[[f64; 3]; 3], rec: &[[f64; 3]; 3]) -> Vec<([f64; 3], String)> {
+/// The special points (Setyawan–Curtarolo) of the lattice with vectors
+/// `basis` (Å, rows), in its own reciprocal basis, and their images under the
+/// lattice's symmetry.
+pub(crate) fn standard_labels(basis: &[[f64; 3]; 3]) -> Vec<([f64; 3], String)> {
     use crate::model::structure::{Atom, Structure};
     let lattice_only = Structure {
         lattice: *basis,
@@ -399,23 +398,12 @@ pub(crate) fn standard_labels(basis: &[[f64; 3]; 3], rec: &[[f64; 3]; 3]) -> Vec
         formula: String::new(),
         is_periodic: true,
     };
-    let Some(kp) = crate::physics::analysis::kpath::calculate_kpath(&lattice_only) else { return Vec::new() };
-    // Compare reciprocal metrics: rec rows ×2π against kp.rec_lattice columns.
-    let two_pi = 2.0 * std::f64::consts::PI;
-    let mut same = true;
-    for i in 0..3 {
-        for j in 0..3 {
-            let g_run: f64 = (0..3).map(|x| rec[i][x] * rec[j][x]).sum::<f64>() * two_pi * two_pi;
-            let g_std: f64 = (0..3).map(|x| kp.rec_lattice[(x, i)] * kp.rec_lattice[(x, j)]).sum();
-            if (g_run - g_std).abs() > 1e-3 * (1.0 + g_std.abs()) {
-                same = false;
-            }
-        }
-    }
-    if !same {
-        return Vec::new();
-    }
-    kp.kpoints.into_iter().map(|p| (p.coords_frac, pretty_label(&p.label))).collect()
+    // Strict: a slightly distorted lattice has its own points, not those of
+    // the more symmetric one nearby.
+    crate::physics::analysis::kpath::special_points_of_cell(&lattice_only, crate::physics::analysis::symmetry::STRICT_TOLERANCE)
+        .into_iter()
+        .map(|(k, label)| (k, pretty_label(&label)))
+        .collect()
 }
 
 /// The label of `k` among `known` (equal up to a reciprocal lattice vector).
@@ -556,7 +544,7 @@ fn heaviest(w: &Weights, types: usize) -> Option<(usize, f64)> {
                 }
             }
             let top = sum.iter().copied().fold(0.0, f32::max) as f64;
-            if best.map_or(true, |x| top > x.1) {
+            if best.is_none_or(|x| top > x.1) {
                 best = Some((b, top));
             }
         }
@@ -627,7 +615,7 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
     let from_file = !known.is_empty();
     if known.is_empty() {
         if let Some(b) = basis.as_ref() {
-            known = standard_labels(b, &rec);
+            known = standard_labels(b);
         }
     }
     let name = |k: usize| label_of(&kpoints[k], &known).unwrap_or_default();
@@ -644,8 +632,8 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
         .collect();
     if corners.iter().all(|c| c.1.is_empty() || c.1 == "|") {
         notes.push(format!(
-            "the path's corner points are not named: no line-mode {kfile} beside the file, and the cell is not the \
-             standard (Setyawan–Curtarolo) primitive cell whose points CView knows"
+            "the path's corner points are not named: no line-mode {kfile} beside the file, and none of them is a \
+             standard (Setyawan–Curtarolo) point of this lattice"
         ));
     } else if !from_file {
         notes.push("corner points named from the lattice's standard (Setyawan–Curtarolo) points".into());
@@ -714,7 +702,7 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
         };
         add(label, picked.len(), true);
     }
-    debug_assert!(!noncollinear || weights.as_ref().map_or(true, |w| w.channels == 4));
+    debug_assert!(!noncollinear || weights.as_ref().is_none_or(|w| w.channels == 4));
     Ok(Bands {
         format,
         system: if system == "unknown system" { String::new() } else { system },
@@ -954,5 +942,11 @@ mod tests {
         assert!(from.ends_with("scf/vasprun.xml"));
         assert_eq!((b.efermi, b.reference()), (Some(0.5), 0.35));
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("vasprun.xml", sample().as_bytes());
+        crate::io::damage::check("vasprun.xml", with_kpoints_opt().as_bytes());
     }
 }

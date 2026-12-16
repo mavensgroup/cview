@@ -620,13 +620,13 @@ fn read_filband_single(path: &Path) -> io::Result<FilbandData> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let hdr = lines.next().ok_or_else(|| bad("empty bands.x file"))?;
     let (nbnd, nks) = parse_filband_header(hdr).ok_or_else(|| bad("not a QE bands.x filband file (&plot nbnd=..., nks=... /)"))?;
-    let mut k_cart = Vec::with_capacity(nks);
-    let mut eigen = Vec::with_capacity(nks);
+    let mut k_cart = Vec::with_capacity(super::reserve_for(nks));
+    let mut eigen = Vec::with_capacity(super::reserve_for(nks));
     for ik in 0..nks {
         let kline = lines.next().ok_or_else(|| bad(format!("bands.x file ends at k-point {} of {nks}", ik + 1)))?;
         let kv = split_numbers(kline).filter(|v| v.len() >= 3).ok_or_else(|| bad(format!("bad k-point line '{kline}'")))?;
         k_cart.push([kv[0], kv[1], kv[2]]);
-        let mut bands = Vec::with_capacity(nbnd);
+        let mut bands = Vec::with_capacity(super::reserve_for(nbnd));
         while bands.len() < nbnd {
             let bline = lines
                 .next()
@@ -935,7 +935,7 @@ fn inspect_filproj(path: &Path) -> Option<FilprojHeader> {
     let _title = lines.next()?.ok()?;
     // Line 2: nr1x nr2x nr3x nr1 nr2 nr3 nat ntyp (8 ints)
     let l2 = lines.next()?.ok()?;
-    let h2: Vec<usize> = l2.split_whitespace().map(|t| t.parse().ok()).collect::<Option<_>>()?;
+    let h2: Vec<usize> = l2.split_whitespace().map(super::count).collect::<Option<_>>()?;
     if h2.len() != 8 {
         return None;
     }
@@ -968,7 +968,7 @@ fn inspect_filproj(path: &Path) -> Option<FilprojHeader> {
     // natomwfc nkstot nbnd
     let sz = lines.next()?.ok()?;
     consumed += 1;
-    let dims: Vec<usize> = sz.split_whitespace().map(|t| t.parse().ok()).collect::<Option<_>>()?;
+    let dims: Vec<usize> = sz.split_whitespace().map(super::count).collect::<Option<_>>()?;
     if dims.len() != 3 || dims.contains(&0) {
         return None;
     }
@@ -1042,6 +1042,9 @@ fn find_filproj_files(dirs: &[PathBuf], spins: usize, nk: usize, nbnd: usize) ->
     }
 }
 
+/// No atomic state in a calculation has a larger l.
+const MAX_L: usize = 10;
+
 /// Parse one state header line of a `filproj` file.
 fn parse_filproj_state(line: &str, is_soc: bool) -> io::Result<StateDesc> {
     let t: Vec<&str> = line.split_whitespace().collect();
@@ -1051,17 +1054,17 @@ fn parse_filproj_state(line: &str, is_soc: bool) -> io::Result<StateDesc> {
     let atom = t[1]
         .parse::<usize>()
         .ok()
-        .filter(|&a| a >= 1)
+        .filter(|&a| (1..=super::MAX_ATOM_INDEX).contains(&a))
         .ok_or_else(|| bad(format!("projwfc filproj: bad atom index in '{line}'")))?
         - 1;
     let label = t[2].to_string();
-    let l: usize = t[5].parse().map_err(|_| bad(format!("projwfc filproj: bad l in '{line}'")))?;
+    let l: usize = t[5].parse().ok().filter(|l| *l <= MAX_L).ok_or_else(|| bad(format!("projwfc filproj: bad l in '{line}'")))?;
     let m = if is_soc {
         0
     } else {
         t[6].parse::<usize>()
             .ok()
-            .filter(|&m| m >= 1)
+            .filter(|m| (1..=2 * MAX_L + 1).contains(m))
             .ok_or_else(|| bad(format!("projwfc filproj: bad m in '{line}'")))?
             - 1
     };
@@ -1080,14 +1083,14 @@ fn read_filproj_weights(
     // First pass on spin 0: scan only the state header lines (jumping over nk*nbnd lines)
     // to learn max_l, is_soc, and atom labels (if missing, e.g. standalone filband).
     let hdr0 = inspect_filproj(&paths[0]).ok_or_else(|| bad("invalid projwfc filproj header"))?;
-    let mut states = Vec::with_capacity(hdr0.n_states);
+    let mut states = Vec::with_capacity(super::reserve_for(hdr0.n_states));
     {
         let f = std::fs::File::open(&paths[0])?;
         let mut lines = io::BufReader::with_capacity(256 << 10, f).lines();
         for _ in 0..hdr0.skip_lines {
             lines.next();
         }
-        let block = hdr0.nk * hdr0.nbnd;
+        let block = super::checked_size(&[hdr0.nk, hdr0.nbnd])?;
         for _ in 0..hdr0.n_states {
             let line = lines.next().ok_or_else(|| bad("projwfc filproj ends early"))??;
             states.push(parse_filproj_state(&line, hdr0.is_soc)?);
@@ -1191,19 +1194,19 @@ fn parse_projwfc_out_states(path: &Path) -> Option<Vec<StateDesc>> {
             let (_, after_colon) = rest.split_once(':')?;
             let (_, after_atom) = after_colon.split_once("atom")?;
             let (atom_s, rest) = after_atom.split_once('(')?;
-            let atom = atom_s.trim().parse::<usize>().ok()?.checked_sub(1)?;
+            let atom = atom_s.trim().parse::<usize>().ok().filter(|a| *a <= super::MAX_ATOM_INDEX)?.checked_sub(1)?;
             let (label, rest) = rest.split_once(')')?;
             let label = label.trim().to_string();
             let (_, orb_part) = rest.split_once('(')?;
             let orb = orb_part.split(')').next()?;
             let l_pos = orb.find("l=")?;
-            let l: usize = orb[l_pos + 2..].split_whitespace().next()?.parse().ok()?;
+            let l: usize = orb[l_pos + 2..].split_whitespace().next()?.parse().ok().filter(|l| *l <= MAX_L)?;
             let is_soc = orb.contains("m_j=") || orb.contains("j=");
             let m = if is_soc {
                 0
             } else {
                 let m_pos = orb.find("m=")?;
-                orb[m_pos + 2..].split_whitespace().next()?.parse::<usize>().ok()?.checked_sub(1)?
+                orb[m_pos + 2..].split_whitespace().next()?.parse::<usize>().ok().filter(|m| *m <= 2 * MAX_L + 1)?.checked_sub(1)?
             };
             states.push(StateDesc { atom, label, l, m, is_soc });
         } else if !states.is_empty() && t.starts_with("k =") {
@@ -1571,7 +1574,7 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
     let from_file = !known.is_empty();
     if known.is_empty() {
         if let Some(b) = basis.as_ref() {
-            known = standard_labels(b, &rec);
+            known = standard_labels(b);
         }
     }
     let name = |k: usize| label_of(&kpoints[k], &known).unwrap_or_default();
@@ -1589,7 +1592,7 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
     if corners.iter().all(|c| c.1.is_empty() || c.1 == "|") {
         notes.push(
             "the path's corner points are not named: no K_POINTS {crystal_b} input with labels beside the file, \
-             and the cell is not the standard (Setyawan–Curtarolo) primitive cell whose points CView knows"
+             and none of them is a standard (Setyawan–Curtarolo) point of this lattice"
                 .into(),
         );
     } else if !from_file {
@@ -1820,6 +1823,11 @@ K_POINTS {crystal_b}
         assert_eq!(b.components.len(), 3);
         assert!(b.components[2].picked);
         assert!((w.get(2, Orbital::L(1), 0, (0, 0, 0)) - 0.7).abs() < 1e-5);
+
+        // Each of the files damaged: errors, no panics.
+        for file in [xml.clone(), dir.join("bands.in"), dir.join("feco.proj.projwfc_up")] {
+            crate::io::damage::check_at(&file, 25, &|_| crate::io::damage::open(xml.to_str().unwrap()));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1850,6 +1858,7 @@ K_POINTS {crystal_b}
         // Always spin 0 = up, spin 1 = down even when opened from `_dn`.
         assert!((b.energy[0][0][0] - 1.0).abs() < 1e-6);
         assert!((b.energy[1][0][0] - 1.5).abs() < 1e-6);
+        crate::io::damage::check_at(&dn, 60, &crate::io::damage::open);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1930,6 +1939,14 @@ K_POINTS {crystal_b}
         assert!((w.get(0, Orbital::M(6), 0, (0, 0, 0)) - 1.0).abs() < 1e-5);
         assert!((w.get(0, Orbital::M(6), 0, (1, 1, 0)) - 0.25).abs() < 1e-5);
         assert!((w.get(1, Orbital::M(3), 0, (1, 0, 0)) - 0.36).abs() < 1e-5);
+        for file in [&ap, &dir.join("projwfc.out")] {
+            crate::io::damage::check_at(file, 25, &|_| {
+                let Some(states) = parse_projwfc_out_states(&dir.join("projwfc.out")) else { return };
+                let mut labels = vec!["Fe".into(), "Co".into()];
+                let dims = BandDims { spins: 2, nk: 2, nbnd: 2 };
+                let _ = read_atomic_proj_weights(&ap, &states, &mut labels, &Fat::default(), dims, &|| false);
+            });
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

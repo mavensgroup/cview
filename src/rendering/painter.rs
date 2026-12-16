@@ -660,7 +660,7 @@ pub fn draw_structure(
     // index into `render_atoms`.
     let rotation = tab.view.rotation_matrix();
     let moment_axis = tab.structure.as_ref().and_then(|s| s.magnetic_axis());
-    let collinear = tab.structure.as_ref().map_or(true, |s| s.moments_collinear());
+    let collinear = tab.structure.as_ref().is_none_or(|s| s.moments_collinear());
     let arrows_only = tab.style.moment_arrows_only;
     // An OVF mesh: arrows thinned to `moment_stride`, and optionally a
     // colour map of cell tiles under them. With the map on, only the layer

@@ -1,7 +1,7 @@
 use crate::state::AppState;
 use crate::utils::geometry;
 use gtk4::prelude::*;
-use gtk4::{Align, Box, Grid, Label, Orientation, PolicyType, ScrolledWindow, Separator};
+use gtk4::{Align, Box, Grid, Label, Orientation, PolicyType, ScrolledWindow, Separator, SpinButton};
 use nalgebra::{Matrix3, Vector3};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,7 +9,14 @@ use std::rc::Rc;
 // Import the logic from Physics
 use crate::physics::analysis::symmetry;
 
-pub fn build(state: Rc<RefCell<AppState>>) -> Box {
+/// Å. Below, rounding in the file decides the result; above, different
+/// structures begin to look alike.
+const MIN_TOLERANCE: f64 = 1e-5;
+const MAX_TOLERANCE: f64 = 0.5;
+
+/// The Symmetry page. `on_tolerance` runs after the user has changed the
+/// symmetry tolerance, for pages that depend on it.
+pub fn build(state: Rc<RefCell<AppState>>, on_tolerance: impl Fn() + 'static) -> Box {
     // Root Container
     let root = Box::new(Orientation::Vertical, 10);
 
@@ -56,7 +63,28 @@ pub fn build(state: Rc<RefCell<AppState>>) -> Box {
     let val_sys = mk_row(&grid_sym, 2, "System:");
     val_sg.set_selectable(true);
 
+    let lbl_tol = Label::builder().label("<b>Tolerance:</b>").use_markup(true).halign(Align::Start).build();
+    let spin_tol = SpinButton::with_range(MIN_TOLERANCE, MAX_TOLERANCE, 0.001);
+    spin_tol.set_digits(5);
+    spin_tol.set_width_chars(8);
+    spin_tol.set_value(state.borrow().config.symmetry_tolerance);
+    spin_tol.set_tooltip_text(Some(
+        "How far atoms may be from their symmetric places, in Å. Also used for the band path, \
+         Toggle Primitive/Conventional and the Space Group Builder. Raise it for relaxed or \
+         rounded coordinates.",
+    ));
+    let tol_box = Box::new(Orientation::Horizontal, 6);
+    tol_box.append(&spin_tol);
+    tol_box.append(&Label::new(Some("Å")));
+    grid_sym.attach(&lbl_tol, 0, 3, 1, 1);
+    grid_sym.attach(&tol_box, 1, 3, 1, 1);
+
+    // What a looser tolerance would find, or why the search failed.
+    let hint = Label::builder().halign(Align::Start).xalign(0.0).wrap(true).max_width_chars(40).visible(false).build();
+    hint.add_css_class("cview-caption");
+
     left_frame.append(&grid_sym);
+    left_frame.append(&hint);
     top_box.append(&left_frame);
 
     top_box.append(&Separator::new(Orientation::Vertical));
@@ -217,21 +245,61 @@ pub fn build(state: Rc<RefCell<AppState>>) -> Box {
                 grid_atoms.attach(&Label::new(Some(&format!("{:.4}", v_frac.z))), 6, row, 1, 1);
             }
         }
+    }
+    drop(st);
 
-        // 3. MOYO SYMMETRY (CALLING PHYSICS)
-        match symmetry::analyze(structure) {
-            Ok(info) => {
-                val_num.set_text(&format!("{}", info.number));
-                val_sg.set_text(&info.symbol);
-                val_sys.set_text(&info.system);
+    // 3. SPACE GROUP, again whenever the tolerance changes
+    let show = {
+        let state = state.clone();
+        move || {
+            let st = state.borrow();
+            hint.set_visible(false);
+            let Some(structure) = &st.active_tab().structure else {
+                val_sg.set_text("No Data");
+                return;
+            };
+            let tolerance = st.config.symmetry_tolerance;
+            let found = symmetry::analyze(structure, tolerance);
+            match &found {
+                Ok(info) => {
+                    val_num.set_text(&info.number.to_string());
+                    val_sg.set_text(&info.symbol);
+                    val_sys.set_text(&info.system);
+                }
+                Err(_) => {
+                    val_sg.set_text("Not found");
+                    val_num.set_text("-");
+                    val_sys.set_text("-");
+                }
             }
-            Err(_) => {
-                val_sg.set_text("Analysis Failed");
+            let mut lines: Vec<String> = found.as_ref().err().cloned().into_iter().collect();
+            if let Some((t, more)) = symmetry::looser_group(structure, tolerance, found.as_ref().ok()) {
+                lines.push(format!(
+                    "At {t} Å it is {} ({}): small displacements may be hiding symmetry.",
+                    more.symbol, more.number
+                ));
+            }
+            hint.set_text(&lines.join("\n"));
+            hint.set_visible(!lines.is_empty());
+        }
+    };
+    show();
+    spin_tol.connect_value_changed(move |s| {
+        {
+            let mut st = state.borrow_mut();
+            let value = s.value();
+            if (st.config.symmetry_tolerance - value).abs() < 1e-9 {
+                return;
+            }
+            st.config.symmetry_tolerance = value;
+            st.save_config();
+            for tab in &mut st.tabs {
+                tab.kpath_result = None;
             }
         }
-    } else {
-        val_sg.set_text("No Data");
-    }
+        show();
+        on_tolerance();
+    });
 
     root
 }

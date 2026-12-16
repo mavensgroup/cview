@@ -345,21 +345,10 @@ fn parse_occupation_line(line: &str, data: &mut SprkkrData) -> io::Result<()> {
     if parts.len() >= 4 {
         if let (Ok(site_id), Ok(noq)) = (parts[0].parse::<usize>(), parts[3].parse::<usize>()) {
             let mut occupations = Vec::new();
-            let mut cursor = 4;
-
             // Parse NOQ occupation pairs (type_id, concentration)
-            for _ in 0..noq {
-                if cursor + 1 < parts.len() {
-                    if let (Ok(type_id), Ok(concentration)) = (
-                        parts[cursor].parse::<usize>(),
-                        parts[cursor + 1].parse::<f64>(),
-                    ) {
-                        occupations.push(SiteOccupation {
-                            type_id,
-                            concentration,
-                        });
-                    }
-                    cursor += 2;
+            for pair in parts[4..].chunks_exact(2).take(noq) {
+                if let (Ok(type_id), Ok(concentration)) = (pair[0].parse::<usize>(), pair[1].parse::<f64>()) {
+                    occupations.push(SiteOccupation { type_id, concentration });
                 }
             }
 
@@ -596,7 +585,9 @@ fn bravais_entry(lattice: [[f64; 3]; 3]) -> String {
         formula: String::new(),
         is_periodic: true,
     };
-    let sg = crate::physics::analysis::symmetry::analyze(&probe)
+    // The entry must be true of the vectors in the file, not of a nearby
+    // lattice: SPR-KKR builds its symmetry operations from it.
+    let sg = crate::physics::analysis::symmetry::analyze(&probe, crate::physics::analysis::symmetry::STRICT_TOLERANCE)
         .map(|s| s.number)
         .unwrap_or(1);
     let (system, centre) = lattice_family(sg);
@@ -1314,7 +1305,7 @@ POTENTIAL
         // Before the fix ALAT read as 0 and the lattice and every position were zero.
         let s = parse(&tmp("scf.pot_new", SCF_RESULT_HEAD)).unwrap();
         let a = 9.85370239180532 * BOHR_TO_ANG;
-        assert!((s.lattice[0][0] - 0.70710678118655 * a).abs() < 1e-9, "{:?}", s.lattice);
+        assert!((s.lattice[0][0] - std::f64::consts::FRAC_1_SQRT_2 * a).abs() < 1e-9, "{:?}", s.lattice);
         assert_eq!(s.atoms.len(), 3, "site 1 mixed (2) + site 2 pure (1)");
         // Concentrations survive and types such as "Fe_1" read as Fe.
         assert_eq!(
@@ -1596,5 +1587,10 @@ POTENTIAL
         // And CView reads it back as the same alloy.
         let back = parse(&out).unwrap();
         assert_eq!(sites_of(&back), sites_of(&s));
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("a.pot_new", SCF_RESULT_HEAD.as_bytes());
     }
 }

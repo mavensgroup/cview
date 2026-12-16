@@ -710,6 +710,9 @@ fn read_projected(files: &[AtmFile], target_energy: Option<&[f64]>) -> io::Resul
     };
 
     let n_atoms = loaded.iter().map(|l| l.meta.atom).max().unwrap_or(0);
+    if n_atoms > super::MAX_ATOM_INDEX {
+        return Err(bad(format!("atom number {n_atoms} in the file names is not possible")));
+    }
     let max_l = loaded.iter().map(|l| l.meta.l).max().unwrap_or(0);
     let any_soc = loaded.iter().any(|l| l.meta.is_soc);
 
@@ -1421,5 +1424,10 @@ mod tests {
         // Missing E_F emits a warning note.
         assert!(d.notes.iter().any(|n| n.contains("E_F not found")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("a.dos", "#  E (eV)   dosup(E)     dosdw(E)   Int dos(E) EFermi =   10.000 eV\n  9.000  2.0000E+00  1.0000E+00  0.0000E+00\n 10.000  2.0000E+00  1.0000E+00  3.0000E+00\n 11.000  2.0000E+00  1.0000E+00  6.0000E+00\n".as_bytes());
     }
 }

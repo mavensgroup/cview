@@ -170,7 +170,7 @@ impl MomentLook {
         let all = || traj.frames.iter().filter_map(|f| f.magmoms.as_ref()).flatten().copied();
         all().next()?;
         let axis = moment_axis(all());
-        let collinear = axis.map_or(true, |n| collinear_with(all(), n));
+        let collinear = axis.is_none_or(|n| collinear_with(all(), n));
         let largest = all().map(|m| (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt()).fold(0.0, f64::max);
         let arrows_only = style.moment_arrows_only;
         // Painter proportions: a shaft half a bond wide; an arrow on its own
@@ -235,7 +235,7 @@ impl MomentLook {
 
     /// Whether site `k` carries an arrow at the current thinning.
     fn on_pitch(&self, k: usize) -> bool {
-        self.grid.as_ref().map_or(true, |g| g.on_pitch(k, self.stride))
+        self.grid.as_ref().is_none_or(|g| g.on_pitch(k, self.stride))
     }
 }
 

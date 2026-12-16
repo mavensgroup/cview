@@ -217,183 +217,93 @@ fn centering(sg: i32) -> Centering {
 
 const ANGLE_TOL: f64 = 1e-5;
 
-/// Map moyo/spglib (ITA-convention) conventional cell parameters onto the
-/// Setyawan-Curtarolo convention assumed by `classify` and the k-point
-/// formulas:
-///   - R space groups: spglib's conventional cell is the triple hexagonal
-///     cell; SC10 works in the primitive rhombohedral cell (a_r, α_r).
-///   - Monoclinic: ITA standard is unique-axis-b (α = γ = 90°, β oblique);
-///     SC10 puts the oblique angle in α (between b and c) with α < 90°,
-///     and for primitive MCL additionally requires b ≤ c.
-///   - A-centred orthorhombic (SG 38-41): cyclic axis permutation maps the
-///     b-c face centring onto the a-b face (C-centring); all base-centred
-///     orthorhombic cells then enforce SC10's a < b.
-pub fn sc_conventional_params(sg: i32, ita: &LatticeParams) -> LatticeParams {
-    let half_pi = std::f64::consts::FRAC_PI_2;
+/// The Setyawan–Curtarolo conventional cell (matrix columns) of a lattice
+/// given by its ITA conventional cell `ita` (columns, as moyo standardizes
+/// it). Vectors are chosen, never parameters alone, so the k-points found for
+/// this cell can be carried to any other cell of the same lattice:
+///   - R groups: the primitive rhombohedral vectors.
+///   - Orthorhombic: a < b < c for P, F and I. Base-centred: the centred face
+///     is a-b and a < b (groups 38-41 are A-centred in ITA).
+///   - Monoclinic: a is the unique axis and α, between b and c, is the oblique
+///     angle, below 90°. Of the many b and c that span the same lattice, the
+///     shortest pair the centring allows: with others the formulas give points
+///     outside the Brillouin zone.
+pub fn sc_conventional_cell(sg: i32, ita: &Matrix3<f64>) -> Matrix3<f64> {
+    let v = |i: usize| -> Vector3<f64> { ita.column(i).into() };
+    let columns = |c: [Vector3<f64>; 3]| Matrix3::from_columns(&c);
+    let cent = centering(sg);
     match crystal_system(sg) {
-        CrystalSystem::Trigonal if centering(sg) == Centering::R => {
-            // Hexagonal (a_h, c_h) → rhombohedral (a_r, α_r):
-            //   a_r = sqrt(3 a_h² + c_h²) / 3
-            //   sin(α_r/2) = 3 / (2 sqrt(3 + (c_h/a_h)²))
-            let (ah, ch) = (ita.a, ita.c);
-            let ar = (3.0 * ah * ah + ch * ch).sqrt() / 3.0;
-            let alpha_r = 2.0 * (3.0 / (2.0 * (3.0 + (ch / ah).powi(2)).sqrt())).asin();
-            LatticeParams {
-                a: ar,
-                b: ar,
-                c: ar,
-                alpha: alpha_r,
-                beta: alpha_r,
-                gamma: alpha_r,
-            }
+        CrystalSystem::Trigonal if cent == Centering::R => {
+            let (a, b, c) = (v(0), v(1), v(2));
+            columns([(a * 2.0 + b + c) / 3.0, (b - a + c) / 3.0, (c - a - b * 2.0) / 3.0])
+        }
+        CrystalSystem::Orthorhombic => {
+            let mut c = if matches!(sg, 38..=41) { [v(1), v(2), v(0)] } else { [v(0), v(1), v(2)] };
+            let sortable = if cent == Centering::A { 2 } else { 3 };
+            c[..sortable].sort_by(|x, y| x.norm().total_cmp(&y.norm()));
+            columns(c)
         }
         CrystalSystem::Monoclinic => {
-            // Rotate whichever angle is oblique into α = angle(b, c).
-            let (a, mut b, mut c, mut alpha) = if (ita.beta - half_pi).abs() > ANGLE_TOL {
-                (ita.b, ita.a, ita.c, ita.beta) // unique axis b (ITA standard)
-            } else if (ita.gamma - half_pi).abs() > ANGLE_TOL {
-                (ita.c, ita.a, ita.b, ita.gamma) // unique axis c
-            } else {
-                (ita.a, ita.b, ita.c, ita.alpha) // unique axis a (or degenerate)
+            let (a, mut b, mut c) = (v(1), v(0), v(2));
+            // A multiple of `by` that makes `x` shorter. The margin stops a
+            // tie (|x·by| = by²/2) from going back and forth.
+            let steps = |x: &Vector3<f64>, by: &Vector3<f64>| {
+                let n = x.dot(by) / by.norm_squared();
+                if n.abs() > 0.5 + 1e-6 { n.round() } else { 0.0 }
             };
-            // SC10 requires α < 90°; folding corresponds to flipping the sign
-            // of the c vector (plus a compensating flip to keep handedness).
-            if alpha > half_pi {
-                alpha = std::f64::consts::PI - alpha;
-            }
-            // Primitive MCL additionally requires b ≤ c; a b↔c swap keeps α
-            // between them. Not applied to MCLC — swapping would move the
-            // centring out of the a-b plane.
-            if centering(sg) == Centering::P && b > c {
-                std::mem::swap(&mut b, &mut c);
-            }
-            LatticeParams {
-                a,
-                b,
-                c,
-                alpha,
-                beta: half_pi,
-                gamma: half_pi,
-            }
-        }
-        CrystalSystem::Orthorhombic if centering(sg) == Centering::A => {
-            // SG 38-41 keep true A-centring in their standard setting.
-            let a_groups: &[i32] = &[38, 39, 40, 41];
-            let (mut a, mut b, c) = if a_groups.contains(&sg) {
-                (ita.b, ita.c, ita.a) // (a,b,c) → (b,c,a): A → C centring
+            if cent == Centering::P {
+                for _ in 0..1000 {
+                    if b.norm() > c.norm() {
+                        std::mem::swap(&mut b, &mut c);
+                    }
+                    let n = steps(&c, &b);
+                    if n == 0.0 {
+                        break;
+                    }
+                    c -= b * n;
+                }
             } else {
-                (ita.a, ita.b, ita.c)
-            };
-            // SC10 ORCC requires a < b; an a↔b swap keeps the centring in
-            // the a-b plane.
-            if a > b {
-                std::mem::swap(&mut a, &mut b);
+                // The centre (a + b)/2 allows any multiple of b on c, but only
+                // an even one of c on b.
+                for _ in 0..1000 {
+                    let n = steps(&c, &b);
+                    c -= b * n;
+                    let m = steps(&b, &(c * 2.0));
+                    b -= c * (2.0 * m);
+                    if n == 0.0 && m == 0.0 {
+                        break;
+                    }
+                }
             }
-            LatticeParams {
-                a,
-                b,
-                c,
-                alpha: half_pi,
-                beta: half_pi,
-                gamma: half_pi,
+            if b.dot(&c) < 0.0 {
+                c = -c;
             }
+            columns([a, b, c])
         }
-        _ => ita.clone(),
+        _ => *ita,
     }
 }
 
-/// Setyawan-Curtarolo primitive lattice vectors (matrix columns) constructed
-/// explicitly from SC-convention conventional parameters (SC10 Sec. 2-5).
-/// Building the reciprocal basis from this construction — rather than from
-/// moyo's `prim_std_cell` — guarantees the fractional k-point coordinates and
-/// the reciprocal basis can never disagree about axis conventions.
-pub fn sc_primitive_lattice(btype: BravaisType, p: &LatticeParams) -> Matrix3<f64> {
-    let (a, b, c) = (p.a, p.b, p.c);
-    let cols: [[f64; 3]; 3] = match btype {
-        BravaisType::CUB | BravaisType::TET | BravaisType::ORC => {
-            [[a, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, c]]
+/// The Setyawan–Curtarolo primitive vectors as combinations of the
+/// conventional ones (`sc_conventional_cell`): P = cell · this matrix.
+pub fn sc_centring(btype: BravaisType) -> Matrix3<f64> {
+    let h = 0.5;
+    // Columns: the primitive vectors.
+    let c: [[f64; 3]; 3] = match btype {
+        BravaisType::FCC | BravaisType::ORCF1 | BravaisType::ORCF2 | BravaisType::ORCF3 => [[0.0, h, h], [h, 0.0, h], [h, h, 0.0]],
+        BravaisType::BCC | BravaisType::BCT1 | BravaisType::BCT2 | BravaisType::ORCI => [[-h, h, h], [h, -h, h], [h, h, -h]],
+        BravaisType::ORCC => [[h, -h, 0.0], [h, h, 0.0], [0.0, 0.0, 1.0]],
+        BravaisType::MCLC1 | BravaisType::MCLC2 | BravaisType::MCLC3 | BravaisType::MCLC4 | BravaisType::MCLC5 => {
+            [[h, h, 0.0], [-h, h, 0.0], [0.0, 0.0, 1.0]]
         }
-        BravaisType::FCC => [
-            [0.0, a / 2.0, a / 2.0],
-            [a / 2.0, 0.0, a / 2.0],
-            [a / 2.0, a / 2.0, 0.0],
-        ],
-        BravaisType::BCC => [
-            [-a / 2.0, a / 2.0, a / 2.0],
-            [a / 2.0, -a / 2.0, a / 2.0],
-            [a / 2.0, a / 2.0, -a / 2.0],
-        ],
-        BravaisType::BCT1 | BravaisType::BCT2 => [
-            [-a / 2.0, a / 2.0, c / 2.0],
-            [a / 2.0, -a / 2.0, c / 2.0],
-            [a / 2.0, a / 2.0, -c / 2.0],
-        ],
-        BravaisType::ORCF1 | BravaisType::ORCF2 | BravaisType::ORCF3 => [
-            [0.0, b / 2.0, c / 2.0],
-            [a / 2.0, 0.0, c / 2.0],
-            [a / 2.0, b / 2.0, 0.0],
-        ],
-        BravaisType::ORCI => [
-            [-a / 2.0, b / 2.0, c / 2.0],
-            [a / 2.0, -b / 2.0, c / 2.0],
-            [a / 2.0, b / 2.0, -c / 2.0],
-        ],
-        BravaisType::ORCC => [
-            [a / 2.0, -b / 2.0, 0.0],
-            [a / 2.0, b / 2.0, 0.0],
-            [0.0, 0.0, c],
-        ],
-        BravaisType::HEX => [
-            [a / 2.0, -a * 3.0_f64.sqrt() / 2.0, 0.0],
-            [a / 2.0, a * 3.0_f64.sqrt() / 2.0, 0.0],
-            [0.0, 0.0, c],
-        ],
-        BravaisType::RHL1 | BravaisType::RHL2 => {
-            let (ch, sh) = ((p.alpha / 2.0).cos(), (p.alpha / 2.0).sin());
-            let z = (1.0 - p.alpha.cos().powi(2) / (ch * ch)).max(0.0).sqrt();
-            [
-                [a * ch, -a * sh, 0.0],
-                [a * ch, a * sh, 0.0],
-                [a * p.alpha.cos() / ch, 0.0, a * z],
-            ]
-        }
-        BravaisType::MCL => [
-            [a, 0.0, 0.0],
-            [0.0, b, 0.0],
-            [0.0, c * p.alpha.cos(), c * p.alpha.sin()],
-        ],
-        BravaisType::MCLC1
-        | BravaisType::MCLC2
-        | BravaisType::MCLC3
-        | BravaisType::MCLC4
-        | BravaisType::MCLC5 => [
-            [a / 2.0, b / 2.0, 0.0],
-            [-a / 2.0, b / 2.0, 0.0],
-            [0.0, c * p.alpha.cos(), c * p.alpha.sin()],
-        ],
-        BravaisType::TRI1A | BravaisType::TRI1B | BravaisType::TRI2A | BravaisType::TRI2B => {
-            let (ca, cb, cg) = (p.alpha.cos(), p.beta.cos(), p.gamma.cos());
-            let sg_ = p.gamma.sin();
-            let vol_term = (1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg)
-                .max(0.0)
-                .sqrt();
-            [
-                [a, 0.0, 0.0],
-                [b * cg, b * sg_, 0.0],
-                [c * cb, c * (ca - cb * cg) / sg_, c * vol_term / sg_],
-            ]
-        }
+        _ => return Matrix3::identity(),
     };
-    Matrix3::from_columns(&[
-        Vector3::from(cols[0]),
-        Vector3::from(cols[1]),
-        Vector3::from(cols[2]),
-    ])
+    Matrix3::from_columns(&c.map(Vector3::from))
 }
 
 /// Classify the full Bravais type from space group number and conventional
 /// lattice parameters. `params` must already be in the SC convention
-/// (see `sc_conventional_params`).
+/// (`sc_conventional_cell`).
 pub fn classify(sg: i32, params: &LatticeParams) -> BravaisType {
     let sys = crystal_system(sg);
     let cent = centering(sg);
@@ -545,7 +455,12 @@ fn reciprocal_angles(p: &LatticeParams) -> (f64, f64, f64) {
 /// SC MCLC primitive cell (this is also pymatgen's definition:
 /// `primitive.reciprocal_lattice.parameters[5]`).
 fn mclc_kgamma(p: &LatticeParams) -> f64 {
-    let prim = sc_primitive_lattice(BravaisType::MCLC1, p);
+    let cell = Matrix3::from_columns(&[
+        Vector3::new(p.a, 0.0, 0.0),
+        Vector3::new(0.0, p.b, 0.0),
+        Vector3::new(0.0, p.c * p.alpha.cos(), p.c * p.alpha.sin()),
+    ]);
+    let prim = cell * sc_centring(BravaisType::MCLC1);
     let rec = prim
         .try_inverse()
         .unwrap_or_else(Matrix3::identity)
@@ -1295,50 +1210,86 @@ mod tests {
         }
     }
 
-    /// KP-1: hexagonal → rhombohedral parameter conversion for R groups.
+    /// A cell with these parameters, as columns.
+    fn cell(a: f64, b: f64, c: f64, al: f64, be: f64, ga: f64) -> Matrix3<f64> {
+        let l = crate::physics::operations::spacegroup_build::lattice_from_params([a, b, c, al, be, ga]).unwrap();
+        Matrix3::from_fn(|x, i| l[i][x])
+    }
+
+    fn sc(sg: i32, ita: &Matrix3<f64>) -> LatticeParams {
+        extract_lattice_params(&sc_conventional_cell(sg, ita))
+    }
+
+    /// KP-1: hexagonal → rhombohedral for R groups.
     #[test]
-    fn test_sc_params_rhombohedral() {
+    fn test_sc_rhombohedral() {
         // Bi2Se3: a_h = 4.143, c_h = 28.636 → a_r = 9.8403, α_r = 24.30°
-        let sc = sc_conventional_params(166, &params(4.143, 4.143, 28.636, 90.0, 90.0, 120.0));
-        assert!((sc.a - 9.8403).abs() < 1e-3, "a_r = {}", sc.a);
-        assert!((sc.alpha.to_degrees() - 24.30).abs() < 0.02, "α_r = {}", sc.alpha.to_degrees());
-        assert_eq!(classify(166, &sc), BravaisType::RHL1);
+        let p = sc(166, &cell(4.143, 4.143, 28.636, 90.0, 90.0, 120.0));
+        for (l, al) in [(p.a, p.alpha), (p.b, p.beta), (p.c, p.gamma)] {
+            assert!((l - 9.8403).abs() < 1e-3, "a_r = {l}");
+            assert!((al.to_degrees() - 24.30).abs() < 0.02, "α_r = {}", al.to_degrees());
+        }
+        assert_eq!(classify(166, &p), BravaisType::RHL1);
     }
 
-    /// KP-3: ITA unique-axis-b monoclinic → SC oblique-α mapping.
+    /// KP-3: ITA unique-axis-b monoclinic → SC oblique α.
     #[test]
-    fn test_sc_params_monoclinic() {
+    fn test_sc_monoclinic() {
         // ZrO2-like: β = 99.23° oblique → α_SC = 80.77°, axes (b, a, c)
-        let sc = sc_conventional_params(14, &params(5.1505, 5.2116, 5.3173, 90.0, 99.23, 90.0));
-        assert!((sc.a - 5.2116).abs() < 1e-9);
-        assert!((sc.b - 5.1505).abs() < 1e-9);
-        assert!((sc.c - 5.3173).abs() < 1e-9);
-        assert!((sc.alpha.to_degrees() - 80.77).abs() < 1e-9);
-        assert!((sc.beta.to_degrees() - 90.0).abs() < 1e-9);
-        assert_eq!(classify(14, &sc), BravaisType::MCL);
+        let p = sc(14, &cell(5.1505, 5.2116, 5.3173, 90.0, 99.23, 90.0));
+        assert!((p.a - 5.2116).abs() < 1e-9);
+        assert!((p.b - 5.1505).abs() < 1e-9);
+        assert!((p.c - 5.3173).abs() < 1e-9);
+        assert!((p.alpha.to_degrees() - 80.77).abs() < 1e-9);
+        assert!((p.beta.to_degrees() - 90.0).abs() < 1e-9);
+        assert_eq!(classify(14, &p), BravaisType::MCL);
 
-        // MCL b ≤ c enforcement: mapped b > c must swap
-        let sc = sc_conventional_params(4, &params(7.0, 6.0, 5.0, 90.0, 100.0, 90.0));
-        assert!((sc.a - 6.0).abs() < 1e-9);
-        assert!((sc.b - 5.0).abs() < 1e-9);
-        assert!((sc.c - 7.0).abs() < 1e-9);
+        // b ≤ c
+        let p = sc(4, &cell(7.0, 6.0, 5.0, 90.0, 100.0, 90.0));
+        assert!((p.a - 6.0).abs() < 1e-9 && (p.b - 5.0).abs() < 1e-9 && (p.c - 7.0).abs() < 1e-9);
     }
 
-    /// KP-5: A-centred orthorhombic (SG 38-41) permutes to C-centring,
-    /// and base-centred cells enforce a < b.
+    /// Whatever b and c a monoclinic cell is given with, the same shortest
+    /// ones come out, still spanning the lattice with its centring.
     #[test]
-    fn test_sc_params_a_centered_orthorhombic() {
-        // Amm2 (#38): (a,b,c) → (b,c,a)
-        let sc = sc_conventional_params(38, &params(8.0, 4.0, 6.0, 90.0, 90.0, 90.0));
-        assert_eq!((sc.a, sc.b, sc.c), (4.0, 6.0, 8.0));
+    fn test_sc_monoclinic_is_reduced() {
+        for (sg, allowed) in [(4, 1.0), (12, 2.0)] {
+            let ita = cell(5.3, 4.0, 6.1, 90.0, 97.0, 90.0);
+            let first = sc(sg, &ita);
+            let cosines = first.b * first.c * first.alpha.cos();
+            assert!(cosines >= 0.0 && cosines <= first.b.powi(2) / 2.0 + 1e-9 && cosines <= first.c.powi(2) / (2.0 / allowed) + 1e-9);
+            for (n, m) in [(1.0, 0.0), (-3.0, 0.0), (0.0, 1.0), (2.0, -1.0), (-1.0, 4.0)] {
+                let mut other = ita;
+                let a = other.column(0).into_owned();
+                let c: Vector3<f64> = other.column(2) + a * n;
+                other.set_column(2, &c);
+                other.set_column(0, &(a + c * (allowed * m)));
+                let found = sc_conventional_cell(sg, &other);
+                let p = extract_lattice_params(&found);
+                assert!((p.b - first.b).abs() < 1e-9 && (p.c - first.c).abs() < 1e-9 && (p.alpha - first.alpha).abs() < 1e-9, "{sg} {n} {m}: {p:?} {first:?}");
+                // The same lattice, centring included.
+                let centre = if sg == 12 { sc_centring(BravaisType::MCLC1) } else { Matrix3::identity() };
+                let ita_centre = if sg == 12 { Matrix3::new(0.5, -0.5, 0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0) } else { Matrix3::identity() };
+                let q = (ita * ita_centre).try_inverse().unwrap() * found * centre;
+                assert!((q - q.map(f64::round)).amax() < 1e-9 && (q.determinant().abs() - 1.0).abs() < 1e-9, "{q}");
+            }
+        }
+    }
 
-        // Permutation then a↔b swap when a > b
-        let sc = sc_conventional_params(38, &params(8.0, 7.0, 4.0, 90.0, 90.0, 90.0));
-        assert_eq!((sc.a, sc.b, sc.c), (4.0, 7.0, 8.0));
-
-        // Plain C-centred (#63) with a > b swaps
-        let sc = sc_conventional_params(63, &params(6.0, 4.0, 5.0, 90.0, 90.0, 90.0));
-        assert_eq!((sc.a, sc.b, sc.c), (4.0, 6.0, 5.0));
+    /// Orthorhombic: a < b < c, the centred face kept as a-b.
+    #[test]
+    fn test_sc_orthorhombic_order() {
+        let lengths = |sg, a, b, c| {
+            let p = sc(sg, &cell(a, b, c, 90.0, 90.0, 90.0));
+            [p.a, p.b, p.c].map(|x| (x * 1e6).round() / 1e6)
+        };
+        // Amm2 (38): (a,b,c) → (b,c,a), then a < b
+        assert_eq!(lengths(38, 8.0, 4.0, 6.0), [4.0, 6.0, 8.0]);
+        assert_eq!(lengths(38, 8.0, 7.0, 4.0), [4.0, 7.0, 8.0]);
+        assert_eq!(lengths(63, 6.0, 4.0, 5.0), [4.0, 6.0, 5.0]);
+        for sg in [47, 69, 71] {
+            assert_eq!(lengths(sg, 6.0, 4.0, 5.0), [4.0, 5.0, 6.0]);
+        }
     }
 
     /// KP-2: RHL2 η = 1/(2 tan²(α/2)); α = 100° → η = 0.35205, ν = 0.57398.
@@ -1392,32 +1343,19 @@ mod tests {
         assert!((y[2] - 0.036629).abs() < 1e-5, "δ = {}", y[2]);
     }
 
-    /// The SC primitive construction must reproduce the conventional cell
-    /// volume divided by the number of centring points.
+    /// Cell volume over the number of centring points.
     #[test]
-    fn test_sc_primitive_volumes() {
-        let p = params(3.0, 4.0, 5.0, 90.0, 90.0, 90.0);
-        let vol_conv = 60.0;
+    fn test_sc_centring_volumes() {
         for (bt, div) in [
             (BravaisType::ORC, 1.0),
+            (BravaisType::FCC, 4.0),
             (BravaisType::ORCF1, 4.0),
             (BravaisType::ORCI, 2.0),
             (BravaisType::ORCC, 2.0),
+            (BravaisType::MCL, 1.0),
+            (BravaisType::MCLC1, 2.0),
         ] {
-            let v = sc_primitive_lattice(bt, &p).determinant().abs();
-            assert!(
-                (v - vol_conv / div).abs() < 1e-9,
-                "{bt:?}: volume {v} != {}",
-                vol_conv / div
-            );
+            assert!((sc_centring(bt).determinant().abs() - 1.0 / div).abs() < 1e-12, "{bt:?}");
         }
-
-        // MCL/MCLC with oblique α
-        let pm = params(3.0, 4.0, 5.0, 80.0, 90.0, 90.0);
-        let vol_m = 3.0 * 4.0 * 5.0 * pm.alpha.sin();
-        let v_mcl = sc_primitive_lattice(BravaisType::MCL, &pm).determinant().abs();
-        let v_mclc = sc_primitive_lattice(BravaisType::MCLC1, &pm).determinant().abs();
-        assert!((v_mcl - vol_m).abs() < 1e-9);
-        assert!((v_mclc - vol_m / 2.0).abs() < 1e-9);
     }
 }
