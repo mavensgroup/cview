@@ -107,7 +107,7 @@ pub fn show(parent: &ApplicationWindow, ctx: OpenContext, mode: Mode) {
         match (mode, tab.and_then(|t| t.structure.as_ref().map(|s| (t, s)))) {
             (Mode::Edit, Some((tab, s))) => (
                 Mode::Edit,
-                Some(sgb::describe(s)),
+                Some(sgb::describe(s, st.config.symmetry_tolerance)),
                 Some(Target { index: st.active_tab_index, file_name: tab.file_name.clone() }),
             ),
             (Mode::Edit, None) => {

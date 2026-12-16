@@ -1124,4 +1124,11 @@ End final coordinates
         assert_eq!(labels, vec!["Fe1", "Fe2", "O"]);
         assert_eq!(of_atom, vec![0, 1, 2]);
     }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("relax.out", RELAX.as_bytes());
+        crate::io::damage::check("scf.in", "&CONTROL\n/\n&SYSTEM\n ibrav = 4, celldm(1) = 6.0, celldm(3) = 1.6, nat = 2, ntyp = 1,\n starting_magnetization(1) = 0.3\n/\nATOMIC_SPECIES\nFe 55.8 Fe.upf\nATOMIC_POSITIONS {crystal}\nFe 0 0 0\nFe 0.333 0.667 0.5\nK_POINTS automatic\n4 4 4 0 0 0\n".as_bytes());
+        crate::io::damage::check("cell.in", "&SYSTEM\n ibrav = 0, nat = 1, ntyp = 1\n/\nCELL_PARAMETERS {angstrom}\n4 0 0\n0 4 0\n0 0 4\nATOMIC_POSITIONS {angstrom}\nFe 1 1 1\n".as_bytes());
+    }
 }

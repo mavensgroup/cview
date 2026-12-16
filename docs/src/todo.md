@@ -86,7 +86,7 @@ open an issue before starting on one so work isn't duplicated.
   named from a line-mode KPOINTS or the lattice's standard points, spin up
   and down, fat bands per atom type and orbital.
 - [x] Bands from `EIGENVAL`/`PROCAR` (runs without a vasprun.xml).
-- [ ] Corner names for cells that are not in the standard setting.
+- [x] Corner names for cells that are not in the standard setting.
 - [ ] Bands and DOS side by side in one figure.
 - [x] **Quantum Espresso DOS and PDOS** (`dos.x` `*.dos`, `projwfc.x`
   `*.pdos_tot` / `*.pdos_atm#…`, `E_F` and `nelec` from XML / `nscf.out`,
@@ -106,10 +106,17 @@ open an issue before starting on one so work isn't duplicated.
 
 ## File formats
 
+- [x] CIF reader rewritten: files with several structures, space-group
+  symbols without operations, rhombohedral axes, wrapped rows and rounded
+  coordinates.
+- [x] Damaged files give an error instead of a crash, in every reader.
 - [ ] Structures from WIEN2k, CASTEP, FHI-aims and ABINIT.
 
 ## Analysis
 
+- [x] Symmetry tolerance set in the Symmetry tab (0.01 Å by default).
+- [x] Band-path k-points written for the cell shown, or for CView's own
+  primitive cell; orthorhombic axes in any order, unreduced monoclinic cells.
 - [ ] Measurements on five or more selected atoms (centroid, plane fit) and
   explicit Distance / Angle / Dihedral buttons.
 

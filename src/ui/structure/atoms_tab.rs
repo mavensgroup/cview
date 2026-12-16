@@ -111,7 +111,7 @@ fn proximity(s: &Structure, moved: &[usize]) -> String {
     let mut best: Option<(usize, usize, f64)> = None;
     for &i in moved {
         if let Some((j, d)) = atom_edit::nearest_atom(s, s.atoms[i].position, moved) {
-            if best.map_or(true, |b| d < b.2) {
+            if best.is_none_or(|b| d < b.2) {
                 best = Some((i, j, d));
             }
         }
@@ -611,7 +611,7 @@ pub fn build(state: Rc<RefCell<AppState>>, main_notebook: &Notebook, preview: Pr
             {
                 let st = state.borrow();
                 let tab = st.active_tab();
-                let periodic = tab.structure.as_ref().map_or(true, |s| s.is_periodic);
+                let periodic = tab.structure.as_ref().is_none_or(|s| s.is_periodic);
                 busy.set(true);
                 if !periodic {
                     dd_coords.set_selected(1);

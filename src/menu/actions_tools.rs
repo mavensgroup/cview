@@ -94,18 +94,15 @@ fn convert_and_update(state: &Rc<RefCell<AppState>>, da: &DrawingArea, cell_type
     // (deletions, element swaps, a supercell) survive the toggle. Falls back to
     // the as-loaded cell only if the tab somehow holds no structure.
     // Use shared borrow — we only need to read here.
-    let source = {
+    let (source, tolerance) = {
         let st = state.borrow();
         let tab = st.active_tab();
-        tab.structure
-            .as_ref()
-            .or(tab.original_structure.as_ref())
-            .cloned()
+        (tab.structure.as_ref().or(tab.original_structure.as_ref()).cloned(), st.config.symmetry_tolerance)
     };
 
     if let Some(structure) = source {
-        match convert_structure(&structure, cell_type) {
-            Ok(new_struct) => {
+        match convert_structure(&structure, cell_type, tolerance) {
+            Ok(converted) => {
                 let view_name = match cell_type {
                     CellType::Primitive => "Primitive",
                     CellType::Conventional => "Conventional",
@@ -114,9 +111,15 @@ fn convert_and_update(state: &Rc<RefCell<AppState>>, da: &DrawingArea, cell_type
                 let tab = st.active_tab_mut();
                 tab.commit(
                     &format!("Switched to {} cell", view_name),
-                    new_struct,
+                    converted.structure,
                     crate::state::Edit::Reindexed,
                 );
+                if converted.largest_shift > 1e-4 {
+                    console::log_info(&format!(
+                        "The standard cell is exactly symmetric: atoms moved by up to {:.4} Å (symmetry tolerance {tolerance} Å, set in Analysis > Symmetry)",
+                        converted.largest_shift
+                    ));
+                }
 
                 da.queue_draw();
             }

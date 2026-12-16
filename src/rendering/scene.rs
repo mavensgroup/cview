@@ -282,20 +282,19 @@ pub fn calculate_scene(
     }
 
     // --- 5. Calculate Scaling (World -> Pixel) ---
-    let final_scale;
     let box_cx = (min_x + max_x) / 2.0;
     let box_cy = (min_y + max_y) / 2.0;
 
-    if is_export {
-        final_scale = manual_scale.unwrap_or(50.0);
+    let final_scale = if is_export {
+        manual_scale.unwrap_or(50.0)
     } else {
         let model_w = (max_x - min_x).max(1.0);
         let model_h = (max_y - min_y).max(1.0);
         let margin = 0.8;
         let scale_x = (win_w * margin) / model_w;
         let scale_y = (win_h * margin) / model_h;
-        final_scale = scale_x.min(scale_y) * tab.view.zoom;
-    }
+        scale_x.min(scale_y) * tab.view.zoom
+    };
 
     let export_margin = if is_export { final_scale * 1.5 } else { 0.0 };
     let export_w = (max_x - min_x) * final_scale + export_margin;

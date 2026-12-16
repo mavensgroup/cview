@@ -2,7 +2,7 @@
 name = "cview"
 version = "1.3.7"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.87" # what nalgebra 0.34 needs
 # Two [[bin]] targets; required-features gates whether corpus_audit is built,
 # not which target `cargo run` defaults to, so default-run is needed too.
 default-run = "cview"
@@ -87,7 +87,24 @@ inherits = "release"
 strip = false
 debug = true
 
+# CI runs clippy with -D warnings. These three are matters of taste here:
+# matrix code reads better with indices, and the drawing code passes its
+# context along.
+[lints.clippy]
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 [lints.rust]
 unused_imports = "warn"
 unused_variables = "warn"
 unexpected_cfgs = "warn"
+
+# Tests search the symmetry of thousands of cells: unoptimized they take
+# half an hour. Overflow checks stay on.
+[profile.test]
+opt-level = 1
+[profile.dev.package.moyo]
+opt-level = 3
+[profile.dev.package.nalgebra]
+opt-level = 3

@@ -122,6 +122,10 @@ fn d_plot_style() -> String {
     crate::rendering::mpl_style::DEFAULT_SPEC.to_string()
 }
 
+fn d_symmetry_tolerance() -> f64 {
+    crate::physics::analysis::symmetry::DEFAULT_TOLERANCE
+}
+
 fn d_font_axis() -> f64 {
     18.0
 }
@@ -371,6 +375,11 @@ pub struct Config {
     /// style names or `.mplstyle` paths, comma-separated.
     #[serde(default = "d_plot_style")]
     pub plot_style: String,
+    /// How far atoms may be from their symmetric places, Å: one value for
+    /// the Symmetry tab, the band path, cell conversion and the Space Group
+    /// Builder. Set in the Symmetry tab.
+    #[serde(default = "d_symmetry_tolerance")]
+    pub symmetry_tolerance: f64,
 
     // ── LEGACY — retained for backward-compat JSON deserialization only ──
     // These fields are NOT exposed in the Preferences UI.
@@ -451,6 +460,7 @@ impl Default for Config {
 
             export_plot: ExportPlotSettings::default(),
             plot_style: d_plot_style(),
+            symmetry_tolerance: d_symmetry_tolerance(),
 
             // Legacy — kept for serde compat
             auto_calc_bvs: false,

@@ -8,54 +8,114 @@
 
 use crate::model::elements::get_atomic_number;
 use crate::model::Structure;
-use crate::utils::linalg::{cart_to_frac, lattice_to_matrix3};
+use crate::utils::linalg::{cart_to_frac, frac_to_cart, lattice_to_matrix3, mat3_det, matrix3_to_arr};
 use moyo::base::{AngleTolerance, Cell, Lattice};
 use moyo::data::Setting;
 use moyo::MoyoDataset;
+use std::collections::HashMap;
 
-/// Single symmetry tolerance for the whole application. The symmetry tab,
-/// k-path, and primitive/conventional conversion must all use this value —
-/// with different tolerances the panels can report DIFFERENT space groups
-/// for the same file.
-pub const SYMPREC: f64 = 1e-4;
+/// How far (Å) atoms may be from their symmetric places and still count as
+/// symmetric, unless the user says otherwise (`Config::symmetry_tolerance`,
+/// set in the Symmetry tab). Every panel is given the same value: with
+/// different ones they can report DIFFERENT space groups for the same file.
+pub const DEFAULT_TOLERANCE: f64 = 1e-2;
+
+/// For a lattice that must be taken as written, to the last digit a file
+/// carries: the group another program will find in what CView writes.
+pub const STRICT_TOLERANCE: f64 = 1e-4;
 
 pub struct SymmetryInfo {
     pub number: i32,
     pub symbol: String,
     pub system: String,
+    /// Operations in the cell as given, centring included: more of them is
+    /// more symmetry.
+    pub operations: usize,
+}
+
+// =========================================================================
+// THE SEARCH: the one place that calls moyo
+// =========================================================================
+
+/// A structure as moyo takes it, with the element each species id stands for.
+pub(crate) struct SearchCell {
+    pub cell: Cell,
+    pub elements: HashMap<i32, String>,
+}
+
+impl SearchCell {
+    /// Species are told apart by name: an element by its atomic number,
+    /// anything else ("Type 2") by an id of its own.
+    pub fn new(structure: &Structure) -> Result<SearchCell, String> {
+        if structure.atoms.is_empty() {
+            return Err("The structure has no atoms".into());
+        }
+        if !structure.lattice.iter().flatten().all(|x| x.is_finite()) || mat3_det(structure.lattice).abs() < 1e-6 {
+            return Err("The lattice is singular (its volume is zero)".into());
+        }
+        let mut ids: HashMap<&str, i32> = HashMap::new();
+        let mut elements = HashMap::new();
+        let (mut positions, mut numbers) = (Vec::new(), Vec::new());
+        for atom in &structure.atoms {
+            let f = cart_to_frac(atom.position, structure.lattice)
+                .filter(|f| f.iter().all(|x| x.is_finite()))
+                .ok_or("An atom has no valid position")?;
+            positions.push(nalgebra::Vector3::from(f));
+            let next = -(ids.len() as i32 + 1);
+            let id = *ids.entry(&atom.element).or_insert_with(|| match get_atomic_number(&atom.element) {
+                0 => next,
+                z => z,
+            });
+            elements.entry(id).or_insert_with(|| atom.element.clone());
+            numbers.push(id);
+        }
+        // `Lattice::new` takes rows = lattice vectors (and stores columns).
+        let cell = Cell::new(Lattice::new(lattice_to_matrix3(structure.lattice)), positions, numbers);
+        Ok(SearchCell { cell, elements })
+    }
+
+    pub fn search(&self, tolerance: f64, setting: Setting) -> Result<MoyoDataset, String> {
+        search(&self.cell, tolerance, setting)
+    }
+}
+
+/// moyo's symmetry search. It panics on input it did not expect (no atoms,
+/// for one), and a panic in a GTK callback ends the whole program: here it
+/// becomes an error like any other.
+pub(crate) fn search(cell: &Cell, tolerance: f64, setting: Setting) -> Result<MoyoDataset, String> {
+    if cell.positions.is_empty() {
+        return Err("The structure has no atoms".into());
+    }
+    let run = || MoyoDataset::new(cell, tolerance, AngleTolerance::Default, setting, true);
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => result.map_err(|e| format!("Symmetry search failed: {e:?}")),
+        Err(p) => Err(format!("Symmetry search failed ({})", crate::utils::task::panic_message(p.as_ref()))),
+    }
+}
+
+/// The largest distance (Å) any atom is moved to reach the symmetric place
+/// the search gave it. The rigid shift of the origin is not counted.
+pub(crate) fn largest_shift(input: &SearchCell, found: &MoyoDataset) -> f64 {
+    let Some(inverse) = found.prim_std_linear.try_inverse() else { return 0.0 };
+    let std = &found.prim_std_cell;
+    let lattice = matrix3_to_arr(std.lattice.basis.transpose());
+    let mut largest = 0.0f64;
+    for (x, &j) in input.cell.positions.iter().zip(&found.mapping_std_prim) {
+        let d = (inverse * (x - found.prim_std_origin_shift) - std.positions[j]).map(|v| v - v.round());
+        let c = frac_to_cart([d.x, d.y, d.z], lattice);
+        largest = largest.max(c.iter().map(|v| v * v).sum::<f64>().sqrt());
+    }
+    largest
 }
 
 // =========================================================================
 // ANALYSIS: Read-only check of the Space Group (Used by UI)
 // =========================================================================
-pub fn analyze(structure: &Structure) -> Result<SymmetryInfo, String> {
-    analyze_with_symprec(structure, SYMPREC)
-}
 
-/// Same search with an explicit tolerance. The application always goes through
-/// [`analyze`] so every panel agrees; this variant exists for tolerance
-/// sensitivity studies, which must be able to vary `symprec` without
-/// disturbing the single value the UI uses.
-pub fn analyze_with_symprec(
-    structure: &Structure,
-    symprec: f64,
-) -> Result<SymmetryInfo, String> {
-    let lattice_mat = lattice_to_matrix3(structure.lattice);
-
-    let mut positions = Vec::new();
-    let mut numbers = Vec::new();
-
-    for atom in &structure.atoms {
-        let frac = cart_to_frac(atom.position, structure.lattice).ok_or("Invalid lattice")?;
-        positions.push(nalgebra::Vector3::from(frac));
-        let z = get_atomic_number(&atom.element);
-        numbers.push(if z == 0 { 1 } else { z });
-    }
-
-    let cell = Cell::new(Lattice::new(lattice_mat), positions, numbers);
-    let dataset = MoyoDataset::new(&cell, symprec, AngleTolerance::Default, Setting::Spglib, true)
-        .map_err(|_| "Symmetry search failed".to_string())?;
-
+/// The space group of `structure`, with atoms and lattice symmetric to
+/// within `tolerance` (Å).
+pub fn analyze(structure: &Structure, tolerance: f64) -> Result<SymmetryInfo, String> {
+    let dataset = SearchCell::new(structure)?.search(tolerance, Setting::Spglib)?;
     let sys_name = match dataset.number {
         1..=2 => "Triclinic",
         3..=15 => "Monoclinic",
@@ -66,12 +126,25 @@ pub fn analyze_with_symprec(
         195..=230 => "Cubic",
         _ => "Unknown",
     };
-
     Ok(SymmetryInfo {
         number: dataset.number,
         symbol: spacegroup_symbol(dataset.number).to_string(),
         system: sys_name.to_string(),
+        operations: dataset.operations.len(),
     })
+}
+
+/// The smallest of a few looser tolerances at which `structure` has more
+/// symmetry than it has at `tolerance` (`found`, `None` when the search
+/// failed there, which displacements close to the tolerance can cause), and
+/// what it has: a sign that small displacements hide the symmetry.
+pub fn looser_group(structure: &Structure, tolerance: f64, found: Option<&SymmetryInfo>) -> Option<(f64, SymmetryInfo)> {
+    let operations = found.map_or(0, |s| s.operations);
+    [1e-3, 1e-2, 5e-2, 1e-1]
+        .into_iter()
+        .filter(|t| *t > tolerance * 1.5)
+        .filter_map(|t| Some((t, analyze(structure, t).ok()?)))
+        .find(|(_, s)| s.operations > operations)
 }
 
 /// Hermann-Mauguin symbol for a space-group number (1-230).
@@ -372,7 +445,7 @@ mod tests {
                 ("Cl", [0.5, 0.0, 0.0]),
             ],
         );
-        let info = analyze(&s).expect("symmetry analysis failed");
+        let info = analyze(&s, 1e-4).expect("symmetry analysis failed");
         assert_eq!(
             info.number, 225,
             "NaCl should be Fm-3m (225), got {}",
@@ -396,7 +469,7 @@ mod tests {
                 ("O", [0.0, 0.5, 0.5]),
             ],
         );
-        let info = analyze(&s).expect("symmetry analysis failed");
+        let info = analyze(&s, 1e-4).expect("symmetry analysis failed");
         assert_eq!(
             info.number, 221,
             "Cubic BaTiO3 should be Pm-3m (221), got {}",
@@ -433,7 +506,7 @@ mod tests {
                 ("O", [ox - oy, -oy, 2.0 / 3.0 - oz]),
             ],
         );
-        let info = analyze(&s).expect("symmetry analysis failed");
+        let info = analyze(&s, 1e-4).expect("symmetry analysis failed");
         assert!(
             info.number == 152 || info.number == 154,
             "Quartz should be P3_121 (152) or P3_221 (154), got {}",

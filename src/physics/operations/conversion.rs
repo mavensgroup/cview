@@ -3,13 +3,10 @@
 // Converts a Structure between Primitive and Conventional standard cells
 // using the Moyo symmetry library (IUCr/Spglib conventions).
 
-use crate::model::elements::get_atomic_number;
 use crate::model::structure::{Atom, Structure};
-use crate::utils::linalg::{cart_to_frac, frac_to_cart, lattice_to_matrix3, matrix3_to_arr};
-use moyo::base::{AngleTolerance, Cell, Lattice};
+use crate::physics::analysis::symmetry::{largest_shift, SearchCell};
+use crate::utils::linalg::{frac_to_cart, matrix3_to_arr};
 use moyo::data::Setting;
-use moyo::MoyoDataset;
-use nalgebra::Vector3;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,7 +15,17 @@ pub enum CellType {
     Conventional,
 }
 
-pub fn convert_structure(structure: &Structure, cell_type: CellType) -> Result<Structure, String> {
+/// A structure in its standard cell.
+pub struct Converted {
+    pub structure: Structure,
+    /// The standard cell is exactly symmetric: the farthest any atom was
+    /// moved to make it so, Å (at most about the tolerance).
+    pub largest_shift: f64,
+}
+
+/// `structure` in its standard primitive or conventional cell, with the
+/// symmetry it has to within `tolerance` (Å).
+pub fn convert_structure(structure: &Structure, cell_type: CellType, tolerance: f64) -> Result<Converted, String> {
     // Standardization keys atoms by element and treats coincident atoms as an
     // error or merges them, so a mixed site cannot go through it.
     if structure.atoms.iter().any(|a| a.occupancy < 0.999) {
@@ -26,58 +33,16 @@ pub fn convert_structure(structure: &Structure, cell_type: CellType) -> Result<S
                     occupied sites. Convert the cell first, then set the mixed occupancies."
             .to_string());
     }
-    // 1. Build element ↔ integer mapping using atomic numbers.
-    //    This is scientifically correct (unique per element) and avoids
-    //    fragile alphabetical-sort or insertion-order schemes.
-    let mut element_to_z: HashMap<String, i32> = HashMap::new();
-    let mut z_to_element: HashMap<i32, String> = HashMap::new();
+    let input = SearchCell::new(structure)?;
+    let dataset = input.search(tolerance, Setting::Spglib)?;
 
-    for atom in &structure.atoms {
-        if !element_to_z.contains_key(&atom.element) {
-            let z = get_atomic_number(&atom.element);
-            // Fallback: if element is unknown, assign a unique negative id
-            let id = if z > 0 {
-                z
-            } else {
-                -(element_to_z.len() as i32 + 1)
-            };
-            element_to_z.insert(atom.element.clone(), id);
-            z_to_element.insert(id, atom.element.clone());
-        }
-    }
-
-    // 2. Prepare Moyo input: lattice matrix (rows = lattice vectors) + fractional positions
-    let lat_mat = lattice_to_matrix3(structure.lattice);
-
-    let mut positions = Vec::with_capacity(structure.atoms.len());
-    let mut numbers = Vec::with_capacity(structure.atoms.len());
-
-    for atom in &structure.atoms {
-        let frac = cart_to_frac(atom.position, structure.lattice)
-            .ok_or("Lattice is singular (volume is zero)")?;
-        positions.push(Vector3::from(frac));
-        numbers.push(element_to_z[&atom.element]);
-    }
-
-    let moyo_cell = Cell::new(Lattice::new(lat_mat), positions, numbers);
-
-    // 3. Symmetry detection + standardization
-    let dataset = MoyoDataset::new(
-        &moyo_cell,
-        crate::physics::analysis::symmetry::SYMPREC,
-        AngleTolerance::Default,
-        Setting::Spglib,
-        true,
-    )
-    .map_err(|e| format!("Symmetry search failed: {:?}", e))?;
-
-    // 4. Select the output cell
+    // Select the output cell
     let result_cell = match cell_type {
         CellType::Primitive => &dataset.prim_std_cell,
         CellType::Conventional => &dataset.std_cell,
     };
 
-    // 5. Convert Moyo result back to Structure.
+    // Convert Moyo result back to Structure.
     //    moyo stores lattice vectors as COLUMNS of `basis` (Lattice::new
     //    transposes its row-vector input), while Structure.lattice holds
     //    rows = vectors — transpose back.
@@ -95,7 +60,8 @@ pub fn convert_structure(structure: &Structure, cell_type: CellType) -> Result<S
         let position = frac_to_cart(frac, new_lattice);
 
         let type_id = result_cell.numbers[i];
-        let element = z_to_element
+        let element = input
+            .elements
             .get(&type_id)
             .cloned()
             .unwrap_or_else(|| "X".to_string());
@@ -113,14 +79,17 @@ pub fn convert_structure(structure: &Structure, cell_type: CellType) -> Result<S
         });
     }
 
-    // 6. Build formula string
+    // Build formula string
     let formula = build_formula(&new_atoms);
 
-    Ok(Structure {
-        lattice: new_lattice,
-        atoms: new_atoms,
-        formula,
-        is_periodic: structure.is_periodic,
+    Ok(Converted {
+        structure: Structure {
+            lattice: new_lattice,
+            atoms: new_atoms,
+            formula,
+            is_periodic: structure.is_periodic,
+        },
+        largest_shift: largest_shift(&input, &dataset),
     })
 }
 
@@ -156,6 +125,7 @@ pub(crate) fn build_formula(atoms: &[Atom]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nalgebra::Vector3;
 
     /// Regression for the moyo basis row/column mix-up: converting a
     /// hexagonal structure must return a lattice with the hexagonal metric
@@ -189,7 +159,9 @@ mod tests {
             is_periodic: true,
         };
 
-        let conv = convert_structure(&s, CellType::Conventional).expect("conversion failed");
+        let conv = convert_structure(&s, CellType::Conventional, 1e-4).expect("conversion failed");
+        assert!(conv.largest_shift < 1e-9, "nothing to move in a perfect cell: {}", conv.largest_shift);
+        let conv = conv.structure;
         let va = Vector3::from(conv.lattice[0]);
         let vb = Vector3::from(conv.lattice[1]);
         let vc = Vector3::from(conv.lattice[2]);

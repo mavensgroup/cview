@@ -169,16 +169,17 @@ pub fn setup_interactions(
                     let ax = atom.screen_pos[0];
                     let ay = atom.screen_pos[1];
 
-                    if ax >= min_x && ax <= max_x && ay >= min_y && ay <= max_y {
-                        if tab_mut.interaction.select(SelectedAtom {
+                    let inside = ax >= min_x && ax <= max_x && ay >= min_y && ay <= max_y;
+                    if inside
+                        && tab_mut.interaction.select(SelectedAtom {
                             unique_id: atom.unique_id,
                             original_index: atom.original_index,
                             cart_pos: atom.cart_pos,
                             element: atom.element.clone(),
                             seq: 0,
-                        }) {
-                            count += 1;
-                        }
+                        })
+                    {
+                        count += 1;
                     }
                 }
 

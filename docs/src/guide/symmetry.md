@@ -15,8 +15,18 @@ CView utilizes the **Moyo** library (a Rust ecosystem equivalent to Spglib) to p
     $$R \cdot r + t \equiv r' \pmod 1$$
     where $r$ and $r'$ are atomic positions of the same species.
 
-### Tolerance (`SYMPREC`)
-The code applies a default symmetry precision (`SYMPREC`) of **1e-4 Å**. This tolerance is shared by symmetry analysis, k-path generation, and primitive/conventional-cell conversion.
+### Tolerance
+
+The tolerance is how far an atom may be from its symmetric place and still count as being there. It is **0.01 Å** unless you change it in the Symmetry tab, and CView remembers your value. Symmetry analysis, the band path, the primitive/conventional conversion and the Space Group Builder all use the same one.
+
+- A structure relaxed without symmetry, or one with rounded coordinates, is often off by about 0.001 Å. With a smaller tolerance such a structure is found as *P*1.
+- A real distortion smaller than the tolerance is not seen. To study one, lower the tolerance in the Symmetry tab.
+- When a looser tolerance would give a higher space group, the tab says so under the tolerance.
+- Converting to the primitive or conventional cell puts the atoms exactly on their symmetric places, so they can move by up to the tolerance. The System Log gives the largest shift.
+
+The SPR-KKR potential writer keeps its own strict tolerance of 0.0001 Å.
+
+Up to version 1.3.7 the tolerance was fixed at 0.0001 Å.
 
 ## Outputs
 
@@ -28,3 +38,5 @@ The module returns a `SymmetryInfo` struct containing:
 
 ## Usage Reference
 This analysis is performed "read-only" regarding the structure; it calculates descriptors without altering the atomic coordinates of the active tab.
+
+A structure without atoms, or with a cell of zero volume, has no symmetry to find: the tab says so.

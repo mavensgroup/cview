@@ -341,7 +341,7 @@ mod mixed_site_guard_tests {
         let s = mixed();
         let e = generate_slab(&s, 1, 0, 0, 1, 10.0).unwrap_err();
         assert!(e.contains("partially occupied"), "{e}");
-        let e = convert_structure(&s, CellType::Primitive).unwrap_err();
+        let e = convert_structure(&s, CellType::Primitive, 1e-4).err().unwrap();
         assert!(e.contains("partially occupied"), "{e}");
     }
 

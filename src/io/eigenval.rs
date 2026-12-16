@@ -156,14 +156,14 @@ pub(crate) fn read_eigenval(path: &Path) -> io::Result<Raw> {
         return Err(bad("not an EIGENVAL, or the run stopped before writing its bands"));
     };
     let (n_ions, spins, nk, bands) = (first[0], first[3].clamp(1, 2), sizes[1], sizes[2]);
-    let mut set = KSet { eigen: vec![Vec::with_capacity(nk); spins], ..Default::default() };
+    let mut set = KSet { eigen: vec![Vec::with_capacity(super::reserve_for(nk)); spins], ..Default::default() };
     let mut rows = lines.filter(|l| !l.trim().is_empty());
     for k in 0..nk {
         let stop = || bad(format!("the file ends at k-point {} of {nk} (did the run stop while writing it?)", k + 1));
         let v = rows.next().and_then(numbers).filter(|v| v.len() >= 4).ok_or_else(stop)?;
         set.kpoints.push([v[0], v[1], v[2]]);
         set.kweights.push(v[3]);
-        let mut e = vec![Vec::with_capacity(bands); spins];
+        let mut e = vec![Vec::with_capacity(super::reserve_for(bands)); spins];
         for _ in 0..bands {
             let v = rows.next().and_then(numbers).filter(|v| v.len() > spins).ok_or_else(stop)?;
             for (s, e) in e.iter_mut().enumerate() {
@@ -182,7 +182,9 @@ pub(crate) fn read_eigenval(path: &Path) -> io::Result<Raw> {
 /// Read a PROCAR: its k-points and energies, and with `fat` the
 /// projections. None once `cancelled`.
 fn read_procar(path: &Path, fat: Option<&Fat>, cancelled: &dyn Fn() -> bool) -> io::Result<Option<Raw>> {
-    let mut f = io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut f = io::BufReader::with_capacity(1 << 20, file);
     let mut raw = Raw { format: "VASP PROCAR", picked: fat.map(|f| f.atoms.clone()).unwrap_or_default(), ..Default::default() };
     let mut set = KSet::default();
     let mut weights: Option<Weights> = None;
@@ -199,7 +201,7 @@ fn read_procar(path: &Path, fat: Option<&Fat>, cancelled: &dyn Fn() -> bool) -> 
             break;
         }
         n_line += 1;
-        if n_line % 8192 == 0 && cancelled() {
+        if n_line.is_multiple_of(8192) && cancelled() {
             return Ok(None);
         }
         let t = line.trim_start();
@@ -209,10 +211,16 @@ fn read_procar(path: &Path, fat: Option<&Fat>, cancelled: &dyn Fn() -> bool) -> 
                 let [a, b, c] = v[..] else { return Err(bad(format!("bad PROCAR header '{}'", t.trim()))) };
                 if set.eigen.is_empty() {
                     (nk, bands, n_ions) = (a, b, c);
+                    // The weights are laid out from these before any is read:
+                    // a file that cannot hold that many states is damaged.
+                    let held = usize::try_from(size).unwrap_or(usize::MAX);
+                    if n_ions > held || super::checked_size(&[nk, bands])? > held {
+                        return Err(bad(format!("PROCAR header '{}' promises more than the file holds", t.trim())));
+                    }
                     beside(path, n_ions, &mut raw);
                     (comps, n_comp) = ion_components(&raw.atoms, n_ions, fat.unwrap_or(&Fat::default()));
                 }
-                set.eigen.push(Vec::with_capacity(nk));
+                set.eigen.push(Vec::with_capacity(super::reserve_for(nk)));
                 if let Some(w) = weights.as_mut() {
                     w.add_spin();
                 }
@@ -227,7 +235,7 @@ fn read_procar(path: &Path, fat: Option<&Fat>, cancelled: &dyn Fn() -> bool) -> 
                     set.kweights.push(weight.trim_start_matches([' ', '=']).split_whitespace().next().and_then(fortran_float).unwrap_or(1.0));
                 }
                 if let Some(s) = set.eigen.last_mut() {
-                    s.push(Vec::with_capacity(bands));
+                    s.push(Vec::with_capacity(super::reserve_for(bands)));
                     k = s.len() - 1;
                 }
                 row = None;
@@ -485,5 +493,18 @@ mod tests {
         assert_eq!((b.efermi, b.reference()), (Some(0.5), 0.35));
         assert!(b.scf_efermi.unwrap().1.ends_with("scf/EIGENVAL"));
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        let dir = tmp("damage");
+        run(&dir);
+        std::fs::write(dir.join("EIGENVAL"), eigenval(2)).unwrap();
+        std::fs::write(dir.join("PROCAR"), procar(2, 1, false)).unwrap();
+        for name in ["EIGENVAL", "PROCAR", "KPOINTS", "OUTCAR", "POSCAR"] {
+            let opened = dir.join(if name == "PROCAR" { "PROCAR" } else { "EIGENVAL" });
+            crate::io::damage::check_at(&dir.join(name), 40, &|_| crate::io::damage::open(opened.to_str().unwrap()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

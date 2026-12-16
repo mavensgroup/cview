@@ -147,9 +147,7 @@ fn read(r: impl BufRead, cancelled: &dyn Fn() -> bool) -> io::Result<Option<Read
             At::Total => {
                 if let Some(s) = set_index(t, "spin") {
                     spin = s.max(1) - 1;
-                    while out.total.len() <= spin {
-                        out.total.push(Vec::new());
-                    }
+                    super::make_room(&mut out.total, spin)?;
                 } else if let Some(r) = row(t) {
                     if let Some(set) = out.total.get_mut(spin) {
                         set.push(r);
@@ -161,15 +159,11 @@ fn read(r: impl BufRead, cancelled: &dyn Fn() -> bool) -> io::Result<Option<Read
             At::Partial => {
                 if let Some(i) = set_index(t, "ion") {
                     ion = i.max(1) - 1;
-                    while out.partial.len() <= ion {
-                        out.partial.push(Vec::new());
-                    }
+                    super::make_room(&mut out.partial, ion)?;
                 } else if let Some(s) = set_index(t, "spin") {
                     spin = s.max(1) - 1;
                     if let Some(sets) = out.partial.get_mut(ion) {
-                        while sets.len() <= spin {
-                            sets.push(Vec::new());
-                        }
+                        super::make_room(sets, spin)?;
                     }
                 } else if let Some(r) = row(t) {
                     if let Some(set) = out.partial.get_mut(ion).and_then(|s| s.get_mut(spin)) {
@@ -193,8 +187,7 @@ fn species_groups(atoms: &[(String, usize)]) -> Vec<(String, usize)> {
             _ => groups.push((el.clone(), 1, *ty)),
         }
     }
-    // "Fe_pv" or "Fe/abc" (POTCAR names) → "Fe".
-    groups.into_iter().map(|(el, n, _)| (el.split(['_', '/']).next().unwrap_or(&el).to_string(), n)).collect()
+    groups.into_iter().map(|(el, n, _)| (super::poscar::species_symbol(&el), n)).collect()
 }
 
 /// The DOS from a read vasprun, in DOSCAR's layout, then assembled.
@@ -390,5 +383,11 @@ mod tests {
         let text = "<modeling>\n <calculation>\n  <eigenvalues>\n  </eigenvalues>\n </calculation>\n</modeling>\n";
         assert!(read(io::Cursor::new(text), &|| false).unwrap().is_none());
         assert!(read(io::Cursor::new(sample(false)), &|| true).unwrap().is_none());
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("vasprun.xml", sample(false).as_bytes());
+        crate::io::damage::check("vasprun.xml", sample(true).as_bytes());
     }
 }

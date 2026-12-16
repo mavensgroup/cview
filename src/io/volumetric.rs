@@ -822,8 +822,8 @@ pub fn parse_xsf_str(text: &str) -> io::Result<ChgcarData> {
             }
             grid_dims = Some([nx, ny, nz]);
             grid_vecs = Some(gv);
-            let npts = nx * ny * nz;
-            values.reserve(npts);
+            let npts = super::checked_size(&[nx, ny, nz])?;
+            values.reserve(super::reserve_for(npts));
             while i < lines.len() && values.len() < npts {
                 let l = lines[i].trim();
                 i += 1;
@@ -948,7 +948,7 @@ pub fn parse_cube_str(text: &str) -> io::Result<ChgcarData> {
     let coord_scale = if in_angstrom { 1.0 } else { BOHR_TO_ANG };
     let origin = origin_raw.map(|x| x * coord_scale);
 
-    let mut atoms = Vec::with_capacity(nat);
+    let mut atoms = Vec::with_capacity(super::reserve_for(nat));
     for idx in 0..nat {
         let l = lines.next().ok_or_else(|| bad(format!("Cube: EOF at atom {} of {nat}", idx + 1)))?;
         let toks: Vec<&str> = l.split_whitespace().collect();
@@ -973,9 +973,9 @@ pub fn parse_cube_str(text: &str) -> io::Result<ChgcarData> {
     }
 
     let [nx, ny, nz] = grid;
-    let npts = nx * ny * nz;
-    let total_floats = npts * nval;
-    let mut raw = Vec::with_capacity(total_floats);
+    let npts = super::checked_size(&[nx, ny, nz])?;
+    let total_floats = super::checked_size(&[nx, ny, nz, nval])?;
+    let mut raw = Vec::with_capacity(super::reserve_for(total_floats));
     for l in lines {
         for tok in l.split_whitespace() {
             let v = fortran_float(tok).ok_or_else(|| bad(format!("Cube: bad grid value '{tok}'")))?;
@@ -1076,7 +1076,7 @@ fn parse_qe_filplot_with_plotnum(text: &str) -> io::Result<(ChgcarData, Option<i
     let plot_num = lg.split_whitespace().nth(3).and_then(|s| s.parse::<i32>().ok());
 
     // ntyp species: ityp symbol zv
-    let mut species_map: Vec<(usize, String)> = Vec::with_capacity(ntyp);
+    let mut species_map: Vec<(usize, String)> = Vec::with_capacity(super::reserve_for(ntyp));
     for _ in 0..ntyp {
         let l = lines.next().ok_or_else(|| bad("QE filplot: EOF in species table"))?;
         let toks: Vec<&str> = l.split_whitespace().collect();
@@ -1088,7 +1088,7 @@ fn parse_qe_filplot_with_plotnum(text: &str) -> io::Result<(ChgcarData, Option<i
     }
 
     // nat atoms: iat tau_x tau_y tau_z ityp (Cartesian in alat units)
-    let mut atoms = Vec::with_capacity(nat);
+    let mut atoms = Vec::with_capacity(super::reserve_for(nat));
     for _ in 0..nat {
         let l = lines.next().ok_or_else(|| bad("QE filplot: EOF in atoms table"))?;
         let toks: Vec<&str> = l.split_whitespace().collect();
@@ -1108,8 +1108,8 @@ fn parse_qe_filplot_with_plotnum(text: &str) -> io::Result<(ChgcarData, Option<i
         atoms.push(ChgcarAtom { element, frac_coords: cart_to_frac(pos, &lattice) });
     }
 
-    let npts_raw = nr1x * nr2x * nr3x;
-    let mut raw = Vec::with_capacity(npts_raw);
+    let npts_raw = super::checked_size(&[nr1x, nr2x, nr3x])?;
+    let mut raw = Vec::with_capacity(super::reserve_for(npts_raw));
     for l in lines {
         for tok in l.split_whitespace() {
             let v = fortran_float(tok).ok_or_else(|| bad(format!("QE filplot: bad grid value '{tok}'")))?;
@@ -1375,5 +1375,13 @@ title
         assert!(m.paired_path.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("CHGCAR", format!("x\n1.0\n4 0 0\n0 4 0\n0 0 4\nFe\n1\nDirect\n0 0 0\n\n 2 2 2\n{0} {0}\naugmentation occupancies 1 2\n 0.1 0.2\n 2 2 2\n{0} {0}\n", "1.0 2.0 3.0 4.0").as_bytes());
+        crate::io::damage::check("a.cube", mk_cube(2, 0.5).as_bytes());
+        crate::io::damage::check("filplot", mk_pp(2, 0, 0.5).as_bytes());
+        crate::io::damage::check("a.xsf", format!("CRYSTAL\nPRIMVEC\n3 0 0\n0 3 0\n0 0 5\nPRIMCOORD\n1 1\n26 0 0 0\nBEGIN_BLOCK_DATAGRID_3D\nt\nBEGIN_DATAGRID_3D_U\n3 3 3\n0 0 0\n3 0 0\n0 3 0\n0 0 5\n{}\nEND_DATAGRID_3D\nEND_BLOCK_DATAGRID_3D\n", ["1.0"; 27].join(" ")).as_bytes());
     }
 }

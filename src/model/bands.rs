@@ -195,7 +195,7 @@ pub fn path_geometry(kpoints: &[[f64; 3]], rec: &[[f64; 3]; 3], segment: Option<
     let dist = |a: &[f64; 3], b: &[f64; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
     // Segment starts.
     let starts: Vec<usize> = match segment {
-        Some(m) if m >= 2 && n % m == 0 => (0..n).step_by(m).collect(),
+        Some(m) if m >= 2 && n.is_multiple_of(m) => (0..n).step_by(m).collect(),
         _ => {
             let mut s = vec![0];
             let step = |k: usize| dist(&pts[k], &pts[k - 1]);

@@ -93,7 +93,8 @@ pub fn parse_str(text: &str) -> io::Result<Dos> {
             ["IQ", "NLQ", ..] => table = "sites",
             ["IT", "TXT_T", ..] => table = "types",
             [n, l, ..] if table == "sites" && n.parse::<usize>().is_ok() => {
-                nlq.push(l.parse().map_err(|_| bad(format!("bad NLQ line '{}'", line.trim())))?);
+                // l < NLQ: never more than a few.
+                nlq.push(l.parse().ok().filter(|l| *l <= 20).ok_or_else(|| bad(format!("bad NLQ line '{}'", line.trim())))?);
             }
             [it, label, conc, nat, iq, ..] if table == "types" && it.parse::<usize>().is_ok() => {
                 let conc: f64 = conc.parse().map_err(|_| bad(format!("bad CONC in '{}'", line.trim())))?;
@@ -126,7 +127,7 @@ pub fn parse_str(text: &str) -> io::Result<Dos> {
 
     // All fields in order: 10-column fields, a continuation line indented
     // by 10 blanks. Whitespace-separated numbers are read as such.
-    let mut vals: Vec<f64> = Vec::with_capacity(ne * per_record);
+    let mut vals: Vec<f64> = Vec::with_capacity(super::reserve_for(super::checked_size(&[ne, per_record])?));
     for line in lines {
         let body = line.strip_prefix("          ").unwrap_or(line).trim_end();
         if body.trim().is_empty() {
@@ -261,5 +262,10 @@ DOS-FMT:  OLD-SPRKKR
         assert!((fortran_float("0.1234-100").unwrap() - 0.1234e-100).abs() < 1e-110);
         assert_eq!(element_of("Ni_2"), "Ni");
         assert_eq!(element_of("MN"), "Mn");
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("a.dos", SAMPLE.as_bytes());
     }
 }

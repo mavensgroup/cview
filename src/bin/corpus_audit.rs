@@ -36,13 +36,16 @@ use serde::{Deserialize, Serialize};
 
 use cview::io;
 use cview::model::Structure;
-use cview::physics::analysis::symmetry::{self, SYMPREC};
+use cview::physics::analysis::symmetry;
 use cview::utils::linalg::{cart_to_frac, frac_to_cart};
 
 // =========================================================================
 // Tolerances — fixed by writer precision (CIF {:.6} frac / {:.4} occupancy,
 // POSCAR {:15.9}). Stated up front and NOT adjusted after seeing results.
 // =========================================================================
+/// The symmetry tolerance of the audit, Å. Pinned here, so that the published
+/// numbers can be reproduced whatever default CView itself uses.
+const SYMPREC: f64 = 1e-4;
 const TOL_LENGTH_A: f64 = 1e-5; // Å, absolute, on a/b/c
 const TOL_ANGLE_DEG: f64 = 1e-4; // degrees, absolute, on alpha/beta/gamma
 const TOL_VOLUME_REL: f64 = 1e-5; // relative, on cell volume
@@ -570,7 +573,7 @@ fn run_worker(path: &str, tmpdir: &Path) -> FileResult {
         return res;
     }
 
-    let sym_orig = symmetry::analyze(&orig);
+    let sym_orig = symmetry::analyze(&orig, SYMPREC);
     res.crystal_system = match &sym_orig {
         Ok(i) => i.system.clone(),
         Err(_) => "Undetermined".to_string(),
@@ -580,7 +583,7 @@ fn run_worker(path: &str, tmpdir: &Path) -> FileResult {
     // SYMPREC the whole application shares? Recorded, never used for pass/fail.
     res.sg_symprec_sweep = [1e-3, 1e-4, 1e-5]
         .iter()
-        .map(|p| sg_string(&symmetry::analyze_with_symprec(&orig, *p)))
+        .map(|p| sg_string(&symmetry::analyze(&orig, *p)))
         .collect();
 
     // =================== ROUND TRIP A: CIF -> CIF ===================
@@ -688,7 +691,7 @@ fn finish_trip(
     t.notes = cmp.notes;
 
     // Space group: parser detection on BOTH sides, never the CIF header.
-    let sym_fin = symmetry::analyze(&fin);
+    let sym_fin = symmetry::analyze(&fin, SYMPREC);
     t.sg_final = sg_string(&sym_fin);
     // The smoke run showed every `analyze()` failure was symmetric (moyo
     // cannot search a cell containing coincident split-site atoms). That is a
@@ -1276,7 +1279,7 @@ fn write_outputs(args: &Args, results: &[FileResult]) {
     let table = |m: &BTreeMap<String, usize>, total: usize, out: &mut String| {
         out.push_str("| Outcome | Files | % |\n|---|---:|---:|\n");
         let mut rows: Vec<(&String, &usize)> = m.iter().collect();
-        rows.sort_by(|a, b| severity(b.0).cmp(&severity(a.0)));
+        rows.sort_by_key(|a| std::cmp::Reverse(severity(a.0)));
         for (k, v) in rows {
             let pct = if total > 0 {
                 100.0 * *v as f64 / total as f64
@@ -1350,7 +1353,7 @@ fn write_outputs(args: &Args, results: &[FileResult]) {
         }
         md.push_str(&format!("### Round trip {tag}\n\n"));
         let mut codes: Vec<&String> = by_code.keys().collect();
-        codes.sort_by(|a, b| severity(b).cmp(&severity(a)));
+        codes.sort_by_key(|a| std::cmp::Reverse(severity(a)));
         for code in codes {
             let v = &by_code[code];
             md.push_str(&format!("**`{}`** — {} file(s)\n\n", code, v.len()));

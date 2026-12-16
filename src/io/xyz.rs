@@ -67,7 +67,7 @@ pub fn parse(path: &str) -> io::Result<Structure> {
     // frames, each with its own count+comment header. Reading to EOF would
     // merge frames and scale linearly with trajectory length; stopping at
     // n_atoms loads just the first frame.
-    let mut atoms = Vec::with_capacity(n_atoms);
+    let mut atoms = Vec::with_capacity(super::reserve_for(n_atoms));
     for (i, line) in lines.enumerate() {
         if atoms.len() >= n_atoms {
             break;
@@ -118,12 +118,12 @@ fn properties(comment: &str) -> Option<Vec<(String, usize)>> {
     let start = comment.find("Properties=")? + "Properties=".len();
     let spec = comment[start..].split_whitespace().next()?.trim_matches('"');
     let fields: Vec<&str> = spec.split(':').collect();
-    if fields.len() % 3 != 0 {
+    if !fields.len().is_multiple_of(3) {
         return None;
     }
     fields
         .chunks(3)
-        .map(|c| Some((c[0].to_string(), c[2].parse().ok()?)))
+        .map(|c| Some((c[0].to_string(), c[2].parse().ok().filter(|n| *n <= 1000)?)))
         .collect()
 }
 
@@ -272,5 +272,10 @@ mod tests {
         assert!(s.is_periodic);
         assert_eq!(s.atoms[0].element, "Fe");
         approx(s.atoms[0].position[2], 3.0);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("a.xyz", "2\nLattice=\"4 0 0 0 4 0 0 0 4\" Properties=species:S:1:pos:R:3:magmoms:R:3\nFe 0 0 0 0 0 2\nO 2 2 2 0 0 0\n2\nx\nFe 0 0 0\nO 2 2 2\n".as_bytes());
     }
 }

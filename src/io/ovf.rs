@@ -217,11 +217,14 @@ fn parse_segments(bytes: &[u8]) -> io::Result<Vec<Segment>> {
         if h.valuedim != 3 {
             return Err(bad(format!("OVF field has {} component(s); only vector fields (3) are shown", h.valuedim)));
         }
+        if !h.irregular {
+            super::checked_size(&h.nodes)?;
+        }
         let n_nodes = h.n_nodes();
         if n_nodes == 0 {
             return Err(bad("OVF header gives no mesh size (xnodes/ynodes/znodes or pointcount)"));
         }
-        let count = n_nodes * h.per_node();
+        let count = super::checked_size(&[n_nodes, h.per_node()])?;
 
         let values: Vec<f64> = if let Some(width) = data_kind.strip_prefix("binary") {
             let width: usize = width.trim().parse().map_err(|_| bad("OVF binary data width"))?;
@@ -229,7 +232,7 @@ fn parse_segments(bytes: &[u8]) -> io::Result<Vec<Segment>> {
             pos += width * (count + 1);
             v
         } else if data_kind.starts_with("text") {
-            let mut v = Vec::with_capacity(count);
+            let mut v = Vec::with_capacity(super::reserve_for(count));
             while pos < bytes.len() {
                 let end = bytes[pos..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |e| pos + e);
                 let line = String::from_utf8_lossy(&bytes[pos..end]);
@@ -659,6 +662,9 @@ pub fn load_document(path: &str, choice: FrameChoice) -> io::Result<Document> {
 /// `count` values after the check value, in the byte order the check value
 /// is in.
 fn read_binary(data: &[u8], width: usize, count: usize) -> io::Result<Vec<f64>> {
+    if width != 4 && width != 8 {
+        return Err(bad(format!("OVF binary width {width} is not 4 or 8")));
+    }
     let need = width * (count + 1);
     if data.len() < need {
         return Err(bad(format!("OVF binary data is {} bytes, {} needed", data.len(), need)));
@@ -914,5 +920,18 @@ mod tests {
         close(v0[1], [0.0, 0.0, 0.0]);
         close(v1[0], [0.0, 0.0, 1.0]);
         close(v1[1], [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        let text = header(" OVF 2.0", "# valuedim: 3\n", "Text") + "0 0 1\n1 0 0\n0 1 0\n0 0 0\n# End: Data Text\n# End: Segment\n";
+        crate::io::damage::check("a.ovf", text.as_bytes());
+        let mut b = header(" OVF 2.0", "# valuedim: 3\n# valueunits: 1 1 1\n", "Binary 4").into_bytes();
+        b.extend(1_234_567.0f32.to_le_bytes());
+        for v in [0.0f32, 0.0, 1.0, 0.0, 0.0, -1.0, 0.6, 0.8, 0.0, -0.6, 0.0, 0.8] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(b"\n# End: Data Binary 4\n# End: Segment\n");
+        crate::io::damage::check("b.ovf", &b);
     }
 }

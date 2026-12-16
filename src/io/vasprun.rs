@@ -54,7 +54,7 @@ fn vec3(line: &str) -> Option<[f64; 3]> {
 
 /// Read `n` `<v>` rows following the current line.
 fn read_rows(lines: &mut impl Iterator<Item = io::Result<String>>, n: usize) -> io::Result<Vec<[f64; 3]>> {
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(super::reserve_for(n));
     while out.len() < n {
         let l = lines.next().ok_or_else(|| bad("file ends inside a <varray>"))??;
         if l.contains("</varray>") {
@@ -393,5 +393,10 @@ mod tests {
         assert_eq!(t.frames[0].magmoms.as_ref().unwrap()[0], [0.0, 0.0, 3.1]);
         assert_eq!(t.frames[1].magmoms.as_ref().unwrap()[0], [0.0, 0.0, 3.3]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check("vasprun.xml", XML.as_bytes());
     }
 }

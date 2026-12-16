@@ -76,9 +76,10 @@ pub fn expand_values(s: &str) -> Option<Vec<f64>> {
     for tok in s.split_whitespace() {
         match tok.split_once('*') {
             Some((n, v)) => {
-                let n: usize = n.parse().ok()?;
+                // More than an INCAR can mean is a typing error.
+                let n = n.parse().ok().filter(|n: &usize| *n <= super::MAX_ATOM_INDEX * 3)?;
                 let v: f64 = v.parse().ok()?;
-                out.extend(std::iter::repeat(v).take(n));
+                out.extend(std::iter::repeat_n(v, n));
             }
             None => out.push(tok.parse().ok()?),
         }
@@ -500,5 +501,15 @@ tot         -0.020  -0.060   0.000  -0.080
         crate::io::save_structure(path.to_str().unwrap(), &s).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("INCAR")).unwrap(), "ENCUT = 500\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        crate::io::damage::check_text(OUTCAR, |t| {
+            let _ = parse_outcar(t, 2, None);
+        });
+        crate::io::damage::check_text("ISPIN = 2\nMAGMOM = 2*1.5 -3 4*0\nLNONCOLLINEAR = .TRUE.\nSAXIS = 0 0 1\n", |t| {
+            let _ = parse_incar(t);
+        });
     }
 }

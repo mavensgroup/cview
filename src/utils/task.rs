@@ -101,10 +101,10 @@ where
     let worker_token = cancel.clone();
     let ui_token = cancel.clone();
 
-    let (tx, rx) = mpsc::channel::<T>();
+    let (tx, rx) = mpsc::channel::<Result<T, String>>();
 
     std::thread::spawn(move || {
-        if let Some(result) = work(worker_token) {
+        if let Some(result) = run_caught(|| work(worker_token)) {
             // A send error just means the receiver is gone — the job was
             // cancelled and nobody is waiting. Nothing to report.
             let _ = tx.send(result);
@@ -121,14 +121,22 @@ where
         }
 
         match rx.try_recv() {
-            Ok(result) => {
+            Ok(Ok(result)) => {
                 if let Some(f) = on_done.take() {
                     f(result);
                 }
                 glib::ControlFlow::Break
             }
+            // `on_done` has no result to be given, but a bug must not look
+            // like a cancelled job: say that it happened.
+            Ok(Err(panic)) => {
+                crate::utils::console::log_error(&format!(
+                    "Internal error: a background task stopped ({panic}). This is a bug in CView; please report it."
+                ));
+                glib::ControlFlow::Break
+            }
             Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            // Worker finished without sending (cancelled) or panicked.
+            // Worker finished without sending: it gave up (cancelled).
             Err(mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
         }
     });
@@ -136,9 +144,35 @@ where
     JobHandle { cancel }
 }
 
+/// Run a worker's job. `Some(Err(..))` is the message of a panic in it.
+fn run_caught<T>(work: impl FnOnce() -> Option<T>) -> Option<Result<T, String>> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => result.map(Ok),
+        Err(payload) => Some(Err(panic_message(payload.as_ref()))),
+    }
+}
+
+/// The text of a caught panic.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_in_the_worker_is_reported_not_swallowed() {
+        assert_eq!(run_caught(|| Some(3)), Some(Ok(3)));
+        assert_eq!(run_caught(|| None::<i32>), None);
+        let n = 7;
+        let r = run_caught(|| if n > 0 { panic!("broke at {n}") } else { Some(0) });
+        assert_eq!(r, Some(Err("broke at 7".to_string())));
+    }
 
     #[test]
     fn dropping_the_handle_cancels_the_job() {

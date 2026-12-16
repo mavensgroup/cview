@@ -140,10 +140,6 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     let scale_line = lines
         .next()
         .ok_or_else(|| io_err("Unexpected EOF: scale factor"))??;
-    let scale: f64 = scale_line
-        .trim()
-        .parse()
-        .map_err(|_| io_err("Cannot parse scale factor"))?;
 
     // ---- Lines 3-5: lattice vectors ----
     let mut lattice = [[0.0f64; 3]; 3];
@@ -152,10 +148,9 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
             .next()
             .ok_or_else(|| io_err("Unexpected EOF: lattice"))??;
         let vals = parse_floats(&line, 3)?;
-        row[0] = vals[0] * scale;
-        row[1] = vals[1] * scale;
-        row[2] = vals[2] * scale;
+        row.copy_from_slice(&vals[..3]);
     }
+    let scale = super::poscar::scale_lattice(&scale_line, &mut lattice)?;
 
     // ---- Line 6: species names (optional in older VASP format) ----
     let species_or_counts = lines
@@ -172,7 +167,7 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     {
         let names: Vec<String> = species_or_counts
             .split_whitespace()
-            .map(|s| s.to_string())
+            .map(super::poscar::species_symbol)
             .collect();
         let cl = lines
             .next()
@@ -188,7 +183,7 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     // Parse atom counts
     let atom_counts: Vec<usize> = counts_line
         .split_whitespace()
-        .map(|s| s.parse::<usize>().map_err(|_| io_err("Invalid atom count")))
+        .map(|s| super::count(s).ok_or_else(|| io_err("Invalid atom count")))
         .collect::<io::Result<_>>()?;
     let total_atoms: usize = atom_counts.iter().sum();
 
@@ -210,7 +205,7 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     };
 
     // ---- Atom positions — parse them for overlay ----
-    let mut atoms = Vec::with_capacity(total_atoms);
+    let mut atoms = Vec::with_capacity(super::reserve_for(total_atoms));
     let mut species_idx = 0;
     let mut count_in_species = 0;
 
@@ -233,7 +228,7 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
         count_in_species += 1;
 
         let frac_coords = if is_cartesian {
-            cart_to_frac_inline(&[vals[0], vals[1], vals[2]], &lattice)
+            cart_to_frac_inline(&[vals[0] * scale[0], vals[1] * scale[1], vals[2] * scale[2]], &lattice)
         } else {
             [vals[0], vals[1], vals[2]]
         };
@@ -250,7 +245,7 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     // ---- Grid dimensions ----
     let grid_vals = parse_ints(&grid_line, 3)?;
     let grid = [grid_vals[0], grid_vals[1], grid_vals[2]];
-    let n_points = grid[0] * grid[1] * grid[2];
+    let n_points = super::checked_size(&grid)?;
 
     // ---- Read charge density values ----
     let charge_total = read_density_values(&mut lines, n_points)?;
@@ -368,7 +363,7 @@ fn read_density_values<I>(lines: &mut I, n_points: usize) -> io::Result<Vec<f64>
 where
     I: Iterator<Item = io::Result<String>>,
 {
-    let mut data = Vec::with_capacity(n_points);
+    let mut data = Vec::with_capacity(super::reserve_for(n_points));
     while data.len() < n_points {
         let line = lines
             .next()

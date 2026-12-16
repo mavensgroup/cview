@@ -79,7 +79,7 @@ pub fn minimum_image(d: Point3, lattice: &[[f64; 3]; 3]) -> Option<(Point3, [i32
         let shift = to_cart * Vector3::new(n[0] as f64, n[1] as f64, n[2] as f64);
         let v = dv - shift;
         let len = v.norm_squared();
-        if best.map_or(true, |(b, _, _)| len < b) {
+        if best.is_none_or(|(b, _, _)| len < b) {
           best = Some((len, v, n));
         }
       }

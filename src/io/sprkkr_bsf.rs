@@ -109,6 +109,11 @@ fn element_of(label: &str) -> String {
 }
 
 fn parse_raw(text: &str) -> io::Result<Raw> {
+    // Every site, energy and k-point has numbers in the file, so a count beyond
+    // its length is damage; the axes are built from these counts.
+    let at_most = |n: usize| {
+        if n > text.len() { Err(bad(format!("{n} sites, energies or k-points cannot be in a file of {} bytes", text.len()))) } else { Ok(()) }
+    };
     let lines: Vec<&str> = text.lines().collect();
     let mut kv: HashMap<String, String> = HashMap::new();
     let mut nlq = 0usize;
@@ -150,6 +155,7 @@ fn parse_raw(text: &str) -> io::Result<Raw> {
     if nq == 0 {
         return Err(bad("no sites in the header"));
     }
+    at_most(nq)?;
     let sites: Vec<String> = (1..=nq)
         .map(|q| {
             let on: Vec<&(String, f64, Vec<usize>)> = types.iter().filter(|t| t.2.contains(&q)).collect();
@@ -228,6 +234,7 @@ fn parse_raw(text: &str) -> io::Result<Raw> {
             if kdist.len() != nk {
                 return Err(bad(format!("NK = {nk} but {} k distances", kdist.len())));
             }
+            at_most(ne)?;
             let energy: Vec<f64> = (0..ne).map(|k| if ne > 1 { e0 + (e1 - e0) * k as f64 / (ne - 1) as f64 } else { e0 }).collect();
             // Corners: the start of the path, then each direction's end
             // (named "end|start" where the next direction starts elsewhere).
@@ -256,6 +263,8 @@ fn parse_raw(text: &str) -> io::Result<Raw> {
         "CONST-E" => {
             let nk1 = first("NK1")? as usize;
             let nk2 = first("NK2")? as usize;
+            at_most(nk1)?;
+            at_most(nk2)?;
             let e = sec.get("ERYD").cloned().unwrap_or_default();
             let energy = e.first().and_then(|v| fortran_float(v)).ok_or_else(|| bad("ERYD missing from the CONST-E section"))?;
             let imag = e.get(1).and_then(|v| fortran_float(v)).unwrap_or(0.0);
@@ -268,7 +277,7 @@ fn parse_raw(text: &str) -> io::Result<Raw> {
         m => return Err(bad(format!("BSF MODE {m} is not supported (EK-REL and CONST-E are)"))),
     };
 
-    let mut values = Vec::with_capacity(ne * nk1 * nk2 * nq * 3);
+    let mut values = Vec::with_capacity(super::reserve_for(super::checked_size(&[ne, nk1, nk2, nq, 3])?));
     for line in &lines[data_from..] {
         for tok in line.split_whitespace() {
             match fortran_float(tok) {
@@ -348,7 +357,7 @@ fn ka_from_output(bsf: &Path, k1: [f64; 3]) -> Option<([f64; 3], PathBuf)> {
             continue;
         }
         let gap = when(&p).map(|t| t.duration_since(t0).unwrap_or_else(|e| e.duration())).unwrap_or(std::time::Duration::MAX);
-        if best.as_ref().map_or(true, |b| gap < b.0) {
+        if best.as_ref().is_none_or(|b| gap < b.0) {
             best = Some((gap, [a[0], a[1], a[2]], p));
         }
     }
@@ -748,6 +757,16 @@ INFO      SPR-KKR-ASA
             assert!(b.channel(&Channel::Observable(Observable::Spin, 2)).is_none());
         }
         assert_eq!(find_in(&d), vec![main]);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        let d = tmp("damage");
+        crate::io::damage::check_at(&path_files(&d, true), 60, &crate::io::damage::open);
+        crate::io::damage::check_at(&d.join("T_BSF_spol.bsf"), 60, &crate::io::damage::open);
+        let veck = "VECK1     1.0 0.0 0.0\nVECK2     0.0 1.0 0.0\nVECKA     0.0 0.0 0.0\n####\n";
+        crate::io::damage::check_at(&plane_file(&d, veck), 60, &crate::io::damage::open);
         std::fs::remove_dir_all(&d).ok();
     }
 }
