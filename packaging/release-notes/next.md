@@ -1,3 +1,25 @@
+### New: post-processing of DFT runs
+
+The **Post-process** menu reads what a calculation wrote:
+
+- **Density of states** from VASP (`DOSCAR`, `vasprun.xml`), Quantum ESPRESSO
+  (`dos.x`, `projwfc.x`) and SPR-KKR (`*.dos`): total, per atom type and per
+  orbital, for both spins. VASP and Quantum ESPRESSO also per chosen atom.
+- **Band structure** from VASP (`vasprun.xml`, `EIGENVAL`, `PROCAR`) and Quantum
+  ESPRESSO (`pw.x`, `bands.x`), with fat bands and named path corners.
+- **Bloch spectral function** from SPR-KKR (`*.bsf`), along a path or on a plane
+  of k.
+- **Charge density** now also from XSF, Gaussian Cube and `pp.x` files.
+
+The density of states, band structure and spectral function plots follow
+matplotlib styles, and export the figure, the data and a matplotlib script that
+redraws it.
+
+### New: LAMMPS molecules
+
+Molecules and bonds are read from LAMMPS data files, with line and backbone
+views and colouring by molecule.
+
 ### Please check results from earlier versions
 
 Versions up to 1.3.7 could give wrong results without a warning. Export or open
@@ -19,5 +41,7 @@ these again:
 - The symmetry tolerance is now 0.01 Å (it was 0.0001 Å) and is set in the
   Symmetry tab. Relaxed structures that were found as P1 now give their real
   space group. Lower it to see a distortion smaller than that.
+- macOS: the download is for Apple Silicon with macOS 15 or newer. 1.3.7 was the
+  last version for Intel Macs.
 - Damaged or empty files give an error message instead of closing CView.
 
