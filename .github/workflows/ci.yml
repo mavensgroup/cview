@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # release.yml runs these tests before it builds anything.
+  workflow_call:
+
+concurrency:
+  # github.workflow is the caller's name in a workflow_call.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # The system libraries the app is developed with.
+    container: fedora:latest
+    steps:
+      - name: Install dependencies
+        run: >-
+          dnf install -y --setopt=install_weak_deps=False
+          git gcc cargo rust clippy gtk4-devel libadwaita-devel fontconfig-devel freetype-devel
+          dejavu-sans-fonts
+
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # A damaged file must not make a reader take all the memory: the limit
+      # turns that into a failed test.
+      - name: Tests
+        run: |
+          ulimit -v 16000000
+          cargo test --locked
+
+      # Not for a release: a newer clippy with a new lint must not stop one.
+      - name: Clippy
+        if: github.workflow == 'CI'
+        run: cargo clippy --locked --all-targets --features audit -- -D warnings

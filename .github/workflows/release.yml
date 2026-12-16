@@ -18,10 +18,17 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
+  # No release without passing tests.
+  # ---------------------------------------------------------------------------
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  # ---------------------------------------------------------------------------
   # Create the release as a DRAFT. It is only published at the very end, after
   # every build job has succeeded (see the `finalize` job).
   # ---------------------------------------------------------------------------
   create-release:
+    needs: test
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.get_version.outputs.version }}
@@ -57,6 +64,13 @@ jobs:
           protected your PC". Click **More info** → **Run anyway**. Compare the
           download against `cview-installer.exe.sha256` to check it is intact.
           NOTES
+
+          # What is new, written by hand: packaging/release-notes/next.md.
+          # After a release, rename it to that version.
+          if [ -f packaging/release-notes/next.md ]; then
+            cat packaging/release-notes/next.md notes.md > all.md
+            mv all.md notes.md
+          fi
 
           gh release create "${{ github.ref_name }}" \
             --draft \
