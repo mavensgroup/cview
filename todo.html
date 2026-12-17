@@ -56,10 +56,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-83de9800.js";
+            window.path_to_searchindex_js = "searchindex-c6f1a049.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-f492e3cf.js"></script>
+        <script src="toc-86b7d578.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -234,23 +234,89 @@ shell spin density from the OUTCAR occupation matrices, drawn on their atoms.</l
 <li><input disabled="" type="checkbox" checked=""> <strong>Defect figures</strong> in the 3D charge density window: crop box, bonds,
 markers (cube, ring, dot) with labels placed clear of the atoms, atom
 highlights, and figures rendered from a scene file without the GUI.</li>
-<li><input disabled="" type="checkbox"> Build skyrmion lattices; m_z = 0 isosurface for thick films.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>LAMMPS molecular systems</strong>: elements, molecules and bonds from the
+data file, chains made whole across the box, lines and backbone-tube views
+coloured by molecule.</li>
 <li><input disabled="" type="checkbox"> Magnetic moment arrows in the 3D charge density window.</li>
 <li><input disabled="" type="checkbox"> <strong>Thermal ellipsoids</strong> from anisotropic displacement parameters in CIF.</li>
 <li><input disabled="" type="checkbox"> Overlay two structures in one view.</li>
 </ul>
+<h2 id="post-processing-dft-output"><a class="header" href="#post-processing-dft-output">Post-processing (DFT output)</a></h2>
+<ul>
+<li><input disabled="" type="checkbox" checked=""> <strong>Charge density</strong> from VASP CHGCAR: 2D slices, 3D isosurfaces,
+difference mode (Post-process → Charge Density).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>SPR-KKR density of states</strong> (<code>*.dos</code>): total, per atom type and
+per orbital, spin-resolved, with electron counts and spin moments to E_F
+(Post-process → Density of States).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Bloch spectral function</strong> from SPR-KKR (<code>*.bsf</code>, with <code>*_spol.bsf</code>),
+along the k-path and on a k-plane (constant-energy maps), as heatmaps
+with a colour bar in the plot layer (Post-process → Bloch Spectral
+Function).</li>
+<li><input disabled="" type="checkbox" checked=""> BSF from SPR-KKR 9.7: the observable files <code>_ORB</code>, <code>_ETD</code>, <code>_ALF</code>,
+and the plane’s origin KA (in the 9.7 file; for 8.6 from the output
+beside it).</li>
+<li><input disabled="" type="checkbox" checked=""> SPR-KKR DOS read from 8.6 and 9.7 output and from a CPA alloy
+(FeRh 50:50). SPR-KKR 7.7 to 9.7 write only <code>DOS-FMT: OLD-SPRKKR</code>.</li>
+<li><input disabled="" type="checkbox" checked=""> DOSCAR of a relaxation: the total VASP divides by NSW is restored
+(checked against <code>vasprun.xml</code> on 44 runs).</li>
+<li><input disabled="" type="checkbox" checked=""> Band runs: E_F from the self-consistent run beside them; checked
+against EIGENVAL and PROCAR for HfS₂ and bcc Fe.</li>
+<li><input disabled="" type="checkbox" checked=""> Bands from <code>KPOINTS_OPT</code> (VASP 6); checked on a VASP 6.4.1 file only.</li>
+<li><input disabled="" type="checkbox" checked=""> Spin direction in spin–orbit (non-collinear) runs: spin x, y, z of the
+DOS, and bands coloured by it; checked on a WS₂ monolayer.</li>
+<li><input disabled="" type="checkbox"> E_F for a band run from a self-consistent run that left only an OUTCAR
+(a vasprun.xml or EIGENVAL is needed now).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>VASP density of states</strong> (DOSCAR): total, per species group and
+per orbital; totals and moments from VASP’s running count.</li>
+<li><input disabled="" type="checkbox" checked=""> VASP DOS from <code>vasprun.xml</code> (streamed, stops at <code>&lt;/dos&gt;</code>).</li>
+<li><input disabled="" type="checkbox" checked=""> Plots in a <strong>matplotlib style</strong> (<code>.mplstyle</code>: matplotlib defaults,
+seaborn, SciencePlots science/nature, the user’s stylelib).</li>
+<li><input disabled="" type="checkbox" checked=""> One plot layer for all line plots (<code>rendering/plot.rs</code>), with
+<strong>Matplotlib Script</strong> export (the same figure as a matplotlib script + CSV).</li>
+<li><input disabled="" type="checkbox" checked=""> XRD pattern on the plot layer; the <code>plotters</code> crate is gone.</li>
+<li><input disabled="" type="checkbox"> The same styles for the Charge Density 2D slice plots (the plot
+layer’s heatmap and colour bar, as the spectral function uses).</li>
+<li><input disabled="" type="checkbox"> Ship matplotlib’s DejaVu Sans/Serif with CView so styles render with
+the same fonts on every system.</li>
+<li><input disabled="" type="checkbox" checked=""> DOS and fat bands of chosen atoms (near a defect, say) and of single
+orbitals (VASP). SPR-KKR’s <code>.dos</code> has only types and s, p, d, f.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Band structure</strong> from VASP <code>vasprun.xml</code>: streamed, path corners
+named from a line-mode KPOINTS or the lattice’s standard points, spin up
+and down, fat bands per atom type and orbital.</li>
+<li><input disabled="" type="checkbox" checked=""> Bands from <code>EIGENVAL</code>/<code>PROCAR</code> (runs without a vasprun.xml).</li>
+<li><input disabled="" type="checkbox" checked=""> Corner names for cells that are not in the standard setting.</li>
+<li><input disabled="" type="checkbox"> Bands and DOS side by side in one figure.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Quantum Espresso DOS and PDOS</strong> (<code>dos.x</code> <code>*.dos</code>, <code>projwfc.x</code>
+<code>*.pdos_tot</code> / <code>*.pdos_atm#…</code>, <code>E_F</code> and <code>nelec</code> from XML / <code>nscf.out</code>,
+single orbitals mapped from QE <code>ylmr2</code> order, SOC <code>j</code>-shells summed per l;
+checked on B2 FeCo with QE 7.5/7.6).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Quantum Espresso bands and fat bands</strong> (<code>pw.x</code> bands XML, <code>bands.x</code>
+<code>filband</code> with automatic spin-up/down pairing, corner names from
+<code>K_POINTS {crystal_b}</code> / <code>{tpiba_b}</code>, fat bands from <code>projwfc.x</code>
+<code>filproj</code> or <code>atomic_proj.xml</code> + <code>projwfc.out</code>; checked on B2 FeCo with
+QE 7.5).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Volumetric data from XSF, Gaussian Cube, and QE <code>pp.x</code> <code>filplot</code></strong>
+in the existing Charge Density window (2D slices, 3D isosurfaces,
+difference mode, enclosed charge; checked on QE 7.5 <code>pp.x</code> total and spin
+density for B2 FeCo).</li>
+<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
+<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
+</ul>
 <h2 id="file-formats"><a class="header" href="#file-formats">File formats</a></h2>
 <ul>
-<li><input disabled="" type="checkbox"> Volumetric data from <strong>XSF/AXSF</strong> and <strong>Gaussian cube</strong>, in the existing
-Charge Density window.</li>
+<li><input disabled="" type="checkbox" checked=""> CIF reader rewritten: files with several structures, space-group
+symbols without operations, rhombohedral axes, wrapped rows and rounded
+coordinates.</li>
+<li><input disabled="" type="checkbox" checked=""> Damaged files give an error instead of a crash, in every reader.</li>
 <li><input disabled="" type="checkbox"> Structures from WIEN2k, CASTEP, FHI-aims and ABINIT.</li>
 </ul>
 <h2 id="analysis"><a class="header" href="#analysis">Analysis</a></h2>
 <ul>
+<li><input disabled="" type="checkbox" checked=""> Symmetry tolerance set in the Symmetry tab (0.01 Å by default).</li>
+<li><input disabled="" type="checkbox" checked=""> Band-path k-points written for the cell shown, or for CView’s own
+primitive cell; orthorhombic axes in any order, unreduced monoclinic cells.</li>
 <li><input disabled="" type="checkbox"> Measurements on five or more selected atoms (centroid, plane fit) and
 explicit Distance / Angle / Dihedral buttons.</li>
-<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
-<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
 </ul>
 <h2 id="automation"><a class="header" href="#automation">Automation</a></h2>
 <ul>

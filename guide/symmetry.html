@@ -56,10 +56,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-83de9800.js";
+            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f492e3cf.js"></script>
+        <script src="../toc-86b7d578.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -210,8 +210,16 @@ $$r_{frac} = M_{lattice}^{-1} \cdot r_{cart}$$</li>
 $$R \cdot r + t \equiv r’ \pmod 1$$
 where $r$ and $r’$ are atomic positions of the same species.</li>
 </ol>
-<h3 id="tolerance-symprec"><a class="header" href="#tolerance-symprec">Tolerance (<code>SYMPREC</code>)</a></h3>
-<p>The code applies a default symmetry precision (<code>SYMPREC</code>) of <strong>1e-4 Å</strong>. This tolerance is shared by symmetry analysis, k-path generation, and primitive/conventional-cell conversion.</p>
+<h3 id="tolerance"><a class="header" href="#tolerance">Tolerance</a></h3>
+<p>The tolerance is how far an atom may be from its symmetric place and still count as being there. It is <strong>0.01 Å</strong> unless you change it in the Symmetry tab, and CView remembers your value. Symmetry analysis, the band path, the primitive/conventional conversion and the Space Group Builder all use the same one.</p>
+<ul>
+<li>A structure relaxed without symmetry, or one with rounded coordinates, is often off by about 0.001 Å. With a smaller tolerance such a structure is found as <em>P</em>1.</li>
+<li>A real distortion smaller than the tolerance is not seen. To study one, lower the tolerance in the Symmetry tab.</li>
+<li>When a looser tolerance would give a higher space group, the tab says so under the tolerance.</li>
+<li>Converting to the primitive or conventional cell puts the atoms exactly on their symmetric places, so they can move by up to the tolerance. The System Log gives the largest shift.</li>
+</ul>
+<p>The SPR-KKR potential writer keeps its own strict tolerance of 0.0001 Å.</p>
+<p>Up to version 1.3.7 the tolerance was fixed at 0.0001 Å.</p>
 <h2 id="outputs"><a class="header" href="#outputs">Outputs</a></h2>
 <p>The module returns a <code>SymmetryInfo</code> struct containing:</p>
 <ul>
@@ -221,6 +229,7 @@ where $r$ and $r’$ are atomic positions of the same species.</li>
 </ul>
 <h2 id="usage-reference"><a class="header" href="#usage-reference">Usage Reference</a></h2>
 <p>This analysis is performed “read-only” regarding the structure; it calculates descriptors without altering the atomic coordinates of the active tab.</p>
+<p>A structure without atoms, or with a cell of zero volume, has no symmetry to find: the tab says so.</p>
 
                     </main>
 

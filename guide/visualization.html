@@ -56,10 +56,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-83de9800.js";
+            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f492e3cf.js"></script>
+        <script src="../toc-86b7d578.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -216,7 +216,8 @@ CView automatically detects the file type based on extension and content. You ca
 <tr><td style="text-align: left"><strong>VASP</strong></td><td style="text-align: left"><code>POSCAR</code>, <code>CONTCAR</code>, <code>.vasp</code></td><td style="text-align: left">Standard VASP structure inputs and outputs. Magnetic moments are read from an <code>INCAR</code> or <code>OUTCAR</code> in the same folder.</td></tr>
 <tr><td style="text-align: left"><strong>VASP run</strong></td><td style="text-align: left"><code>vasprun.xml</code> (any name; recognised by content)</td><td style="text-align: left">Every ionic step of a relaxation or MD run, with its energy and largest force, and its magnetic moments.</td></tr>
 <tr><td style="text-align: left"><strong>Quantum Espresso</strong></td><td style="text-align: left"><code>.in</code>, <code>.out</code>, <code>.pwi</code>, <code>.qe</code></td><td style="text-align: left">Inputs, and every geometry of a relax, vc-relax or MD output (starting with the input structure), with energies, forces and magnetic moments.</td></tr>
-<tr><td style="text-align: left"><strong>LAMMPS</strong></td><td style="text-align: left"><code>.dump</code>, <code>.lammpstrj</code>, <code>.dat</code>, any name starting with <code>ITEM: TIMESTEP</code></td><td style="text-align: left">Text dumps: wrapped, scaled or unwrapped positions; orthogonal or triclinic boxes; every frame. Species come from an <code>element</code> or <code>mass</code> column, otherwise atoms are shown as <code>Type n</code>.</td></tr>
+<tr><td style="text-align: left"><strong>LAMMPS</strong></td><td style="text-align: left"><code>.dump</code>, <code>.lammpstrj</code>, <code>.dat</code>, any name starting with <code>ITEM: TIMESTEP</code></td><td style="text-align: left">Text dumps: wrapped, scaled or unwrapped positions; orthogonal or triclinic boxes; every frame. Species come from an <code>element</code> or <code>mass</code> column, else from a data file beside the dump, otherwise atoms are shown as <code>Type n</code>. A <code>mol</code> column is read. See <a href="#molecular-systems-lammps">Molecular systems</a>.</td></tr>
+<tr><td style="text-align: left"><strong>LAMMPS data</strong></td><td style="text-align: left"><code>.data</code>, <code>.lmp</code>, <code>.lammps</code>, <code>.dat</code>, <code>data.*</code> (recognised by content)</td><td style="text-align: left"><code>read_data</code> files: box, atoms (styles atomic, charge, bond, angle, molecular, full; image flags applied), masses (giving the elements) and bonds. Coefficients, angles, dihedrals and impropers are skipped.</td></tr>
 <tr><td style="text-align: left"><strong>SPR-KKR</strong></td><td style="text-align: left"><code>.pot</code>, <code>.pot_new</code>, <code>.sys</code></td><td style="text-align: left">Munich SPR-KKR potential and system files. Chemical disorder (CPA sites with several occupants) is read as mixed sites and written back as CPA sites. Reading needs nothing extra (<code>.pot</code>, <code>.pot_new</code>, <code>.pot_out</code>). Writing uses CView’s own writer by default; set the environment variable <code>CVIEW_PYTHON</code> to a Python that has ase2sprkkr to write with ase2sprkkr instead — an optional improvement, never a requirement (see <a href="building.html#exporting-a-disordered-alloy-to-spr-kkr">Building Structures</a>).</td></tr>
 <tr><td style="text-align: left"><strong>XYZ</strong></td><td style="text-align: left"><code>.xyz</code></td><td style="text-align: left">Cartesian coordinates (Standard and Extended XYZ, including a <code>magmoms</code> column).</td></tr>
 <tr><td style="text-align: left"><strong>OVF</strong></td><td style="text-align: left"><code>.ovf</code>, <code>.omf</code>, <code>.ohf</code></td><td style="text-align: left">Magnetization textures from mumax3, OOMMF and Spirit (OVF 1.0 and 2.0, text or binary), one arrow per mesh cell. See <a href="magnetism.html#ovf-files-mumax3-oommf-spirit">Magnetism</a>.</td></tr>
@@ -224,9 +225,17 @@ CView automatically detects the file type based on extension and content. You ca
 </tbody>
 </table>
 </div>
+<p><strong>What CView does with special cases:</strong></p>
+<ul>
+<li><strong>CIF with several structures</strong> (several <code>data_</code> blocks): the first block with a cell and atoms is opened. The System Log lists the others.</li>
+<li><strong>CIF with a space-group symbol or number but no symmetry operations</strong>: the operations are taken from the symbol. If the symbol does not say which origin or setting is meant, CView picks the one that agrees with the chemical formula in the file, and the System Log says which one it used.</li>
+<li><strong>CIF coordinates rounded to a few digits</strong> (<code>0.3333</code> for 1/3): an atom within 0.05 Å of a symmetry element is put on it, so it is not doubled.</li>
+<li><strong>POSCAR/CHGCAR with a negative scale factor</strong>: it is the cell volume in Å³, as in VASP.</li>
+<li><strong>A file that is damaged or has no atoms</strong>: CView says what is wrong and opens nothing.</li>
+</ul>
 <blockquote class="blockquote-tag blockquote-tag-note">
 <p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Note</p>
-<p><strong>Why LAMMPS, in a DFT-oriented tool?</strong> A LAMMPS dump is, at its core, the same data CView already parses for every other trajectory: a box plus a per-atom coordinate list, one frame after another — structurally the same problem as an Extended XYZ trajectory or a QE <code>vc-relax</code> log, just with LAMMPS’s own column layout. Reading it slots into the trajectory machinery built for <code>vasprun.xml</code>/QE/MD output rather than opening a new area of the code. CView does not run LAMMPS, does not know about force fields, and writes no LAMMPS input — it is a geometry viewer for a dump file someone already produced, exactly as it is for a VASP or QE run.</p>
+<p><strong>Why LAMMPS, in a DFT-oriented tool?</strong> A LAMMPS dump is, at its core, the same data CView already parses for every other trajectory: a box plus a per-atom coordinate list, one frame after another — structurally the same problem as an Extended XYZ trajectory or a QE <code>vc-relax</code> log, just with LAMMPS’s own column layout. Reading it slots into the trajectory machinery built for <code>vasprun.xml</code>/QE/MD output rather than opening a new area of the code. CView does not run LAMMPS, reads no force-field parameters (only the bond list and masses of a data file), and writes no LAMMPS input — it is a geometry viewer for a dump file someone already produced, exactly as it is for a VASP or QE run.</p>
 </blockquote>
 <h3 id="trajectories-relaxation-and-md"><a class="header" href="#trajectories-relaxation-and-md">Trajectories (Relaxation and MD)</a></h3>
 <p>Files with several frames — <code>vasprun.xml</code>, Quantum Espresso relax/MD output, LAMMPS dumps — open as one structure in the main view: the <strong>first</strong> or <strong>last</strong> frame, set in <code>Preferences → General → Relaxation / MD files open at</code>. All frames are kept. A series of OVF magnetization snapshots (mumax3, OOMMF, Spirit) is a trajectory too, and opens at the snapshot you chose; see <a href="magnetism.html#snapshot-series-movies">Magnetism</a>.</p>
@@ -240,6 +249,31 @@ CView automatically detects the file type based on extension and content. You ca
 <li><strong>Save Image…</strong> writes the 3D view as a PNG at twice the window’s resolution, supersampled, with the colour legend.</li>
 <li>A single OVF snapshot opens in the player too, without the transport controls, the plot or Show in Main View, for the tilted view and its Q and R readout.</li>
 </ul>
+<h3 id="molecular-systems-lammps"><a class="header" href="#molecular-systems-lammps">Molecular systems (LAMMPS)</a></h3>
+<p>A polymer melt or a solvated system of tens of thousands of atoms is unreadable as balls and sticks, and its bonds are not a matter of distance: the force field defines them. CView takes them from the LAMMPS <strong>data file</strong>:</p>
+<ul>
+<li><strong>Opening a dump</strong> looks in the same folder for a data file with the same number of atoms (<code>*.data</code>, <code>*.lmp</code>, <code>*.lammps</code>, <code>*.dat</code> or <code>data.*</code>; one with the dump’s name wins, then the newest). Its masses name the elements of a dump that has only <code>type</code>, and its bonds are drawn instead of searching for neighbours. The System Log says which file was used. If the data file is elsewhere, use <code>File → Load LAMMPS Topology…</code> with the dump’s tab open (this resets the tab’s undo history, as opening a file does). The atom IDs must match the dump’s.</li>
+<li><strong>Opening a data file</strong> on its own shows the system it describes.</li>
+<li><strong>Molecules</strong> are the bonded pieces of the system. The molecule ID column is used only when there are no bonds: files disagree on what it means (CHARMM-GUI writes the residue number there, the same in every chain).</li>
+<li><strong>Whole molecules.</strong> Positions in a dump are wrapped atom by atom, which cuts chains at the box faces. CView moves atoms by box vectors so that every molecule is whole, then each molecule so that its centre is in the box. With bonds this follows the bond graph; with only molecule IDs, neighbouring atoms in the file with the same ID. Every frame is treated the same way, so the Trajectory Player shows whole molecules too. Periodic images are not drawn.</li>
+</ul>
+<p>A tab with a topology has a <strong>Molecules</strong> group at the top of the element list in the sidebar:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Control</th><th style="text-align: left">What it does</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><strong>Show: Atoms</strong></td><td style="text-align: left">Ball and stick, with the file’s bonds.</td></tr>
+<tr><td style="text-align: left"><strong>Show: Lines</strong></td><td style="text-align: left">Bonds only, as thin lines in the colours of their two atoms; atoms without bonds (ions) as dots. The fastest view of a large system.</td></tr>
+<tr><td style="text-align: left"><strong>Show: Backbone tube</strong></td><td style="text-align: left">A smooth tube along each chain: the longest path through its non-hydrogen atoms. Side groups are left out; molecules too small for a backbone (fewer than 6 heavy atoms: water, ions, small solvents) are drawn as lines. Tube thickness follows the bond radius under Appearance.</td></tr>
+<tr><td style="text-align: left"><strong>Colour by molecule</strong></td><td style="text-align: left">One colour per molecule (64 colours, repeating), for atoms, lines and tubes.</td></tr>
+<tr><td style="text-align: left"><strong>Hide hydrogens</strong></td><td style="text-align: left">Leaves hydrogens and their bonds out.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Systems above 2000 atoms open with chains as tubes (or lines when there are no chains) and colour by molecule. Picked atoms are ringed in the Lines and Backbone views.</p>
+<p><strong>What still means something.</strong> Positions are in the dump’s length unit (Å for <code>units real</code> and <code>metal</code>, σ for <code>lj</code>), so distances, angles and bond lengths measured in CView are real. The crystallographic analyses (symmetry, band path, XRD, bond valence, Bravais lattice, voids) assume a crystal: on an amorphous MD box their results say nothing. The Trajectory Player uses the file’s bonds but draws balls and sticks only.</p>
 <h3 id="tab-management"><a class="header" href="#tab-management">Tab Management</a></h3>
 <p>CView uses a tabbed interface to handle multiple structures simultaneously. The application employs a <strong>smart loading strategy</strong> to keep the workspace clean:</p>
 <ul>
@@ -302,7 +336,7 @@ CView automatically detects the file type based on extension and content. You ca
 <li><strong>View Controls</strong>: Camera orientation, rotation center</li>
 <li><strong>Appearance</strong>: Atom size, bond thickness, colors</li>
 <li><strong>Bond Valence</strong>: BVS-based coloring (see <a href="bvs.html">BVS Guide</a>)</li>
-<li><strong>Element Colors</strong>: Per-element colour, transparency, and polyhedra controls</li>
+<li><strong>Element Colors</strong>: Per-element colour, transparency, and polyhedra controls; for a LAMMPS system with a topology, the <strong>Molecules</strong> group comes first (see <a href="#molecular-systems-lammps">Molecular systems</a>)</li>
 </ol>
 <p>Under <strong>Appearance</strong>, a structure with magnetic moments also uses the <strong>Magnetic Moments</strong> group: show or hide the arrows, draw them without the atom spheres, set their length and choose how they are coloured. See <a href="magnetism.html#showing-the-moments">Magnetism</a>.</p>
 <h3 id="color-modes"><a class="header" href="#color-modes">Color Modes</a></h3>

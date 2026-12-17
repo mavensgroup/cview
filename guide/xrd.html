@@ -56,10 +56,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-83de9800.js";
+            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f492e3cf.js"></script>
+        <script src="../toc-86b7d578.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -232,8 +232,13 @@ I_{calc} &amp;= |F_{hkl}|^2 \times LP(\theta)
 <p>In powder diffraction, symmetry-equivalent planes (e.g., $(100)$ and $(010)$ in cubic systems) diffract at the same angle. The code algorithmically sorts peaks by $2\theta$ and merges peaks falling within a narrow tolerance ($0.05^\circ$), summing their intensities to account for multiplicity.</p>
 <h3 id="6-match-with-experiment"><a class="header" href="#6-match-with-experiment">6. Match with Experiment</a></h3>
 <p>You can load the experimental ascii/xlsx file to compare the xrd using the “<code>Load Experiment</code>” button.</p>
+<h2 id="the-plot"><a class="header" href="#the-plot">The plot</a></h2>
+<p>Set the $2\theta$ range, peak width and wavelength, then press <strong>Recalculate</strong>. The simulated pattern is scaled so its highest point is 100 %. A measured pattern is scaled to its own maximum and drawn under it.</p>
+<p>Peaks above 1.5 % carry their $(h,k,l)$. Where peaks crowd, the strongest keeps its label and the ones beside it go without; narrow the $2\theta$ range to see them.</p>
+<p>The figure follows the plot style set in <strong>Preferences → Export / Plot</strong> (see <a href="dos.html#plot-style">Plot style</a>), including its size. <strong>Save Figure…</strong> writes it as PDF, SVG or PNG, chosen by the file’s extension.</p>
 <h2 id="settings"><a class="header" href="#settings">Settings</a></h2>
 <ul>
+<li><strong>FWHM</strong>: Width of the simulated peaks (Gaussian, the same at every angle); $0.2^\circ$ by default.</li>
 <li><strong>Wavelength</strong>: Defaults to Cu K$\alpha_1$ ($1.5406 Å$), but is editable in the XRD tab.</li>
 <li><strong>Range</strong>: Defaults to $10^\circ$ to $90^\circ$ $2\theta$; both limits are editable.</li>
 <li><strong>Filtering</strong>: Peaks with intensity $\leq 10^{-4}$ relative to the maximum are discarded to reduce noise.</li>

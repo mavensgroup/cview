@@ -56,10 +56,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-83de9800.js";
+            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f492e3cf.js"></script>
+        <script src="../toc-86b7d578.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -208,7 +208,9 @@
 <li><strong>Band Path</strong> (<code>Analysis → Band Path...</code>): Reciprocal space path generation for band structures.</li>
 <li><strong>Void Analysis</strong> (<code>Analysis → Void Analysis...</code>): Porosity and intercalation site analysis.</li>
 </ol>
-<p><strong>Charge Density</strong> is opened separately from <strong>Analysis → Charge Density</strong>; it is not a tab in the Analysis window.</p>
+<h3 id="not-for-meshes-and-molecular-systems"><a class="header" href="#not-for-meshes-and-molecular-systems">Not for meshes and molecular systems</a></h3>
+<p>Symmetry, Band Path and Void Analysis are for crystals. For an <strong>OVF magnetization mesh</strong> and a <strong>LAMMPS molecular system</strong> (one with bonds, or with several molecules), their pages say so instead of computing; for an OVF mesh the XRD page does too. A LAMMPS crystal, with no bonds, is treated as a crystal. <strong>Structure → Toggle Primitive/Conventional</strong> and <strong>Structure → Space Group &amp; Sites</strong> refuse such systems with a message in the System Log.</p>
+<p><strong>Charge Density</strong> reads a DFT output file rather than working from the structure, so it is under <strong>Post-process → Charge Density…</strong>; see <a href="postprocess.html">Post-processing</a>.</p>
 <p><strong>Slab generation</strong> changes the structure, so it is not part of the read-only Analysis window. It has its own window under <strong>Structure → Slab…</strong>; see <a href="slabs.html">Surface Slabs</a>.</p>
 <h2 id="documentation-modules"><a class="header" href="#documentation-modules">Documentation Modules</a></h2>
 <p>Detailed physical derivation and algorithmic implementation for each tool are provided below:</p>

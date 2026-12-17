@@ -57,10 +57,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-83de9800.js";
+            window.path_to_searchindex_js = "searchindex-c6f1a049.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-f492e3cf.js"></script>
+        <script src="toc-86b7d578.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -213,7 +213,7 @@
 
 <p><a href="https://mavens-group.github.io/">The Mavens Group</a></p>
 
-<p class="version">v1.3.7 (2026)</p>
+<p class="version">v1.4.0 (2026)</p>
 
 </div>
 
@@ -223,7 +223,7 @@
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="cview-crystal-structure-visualization--analysis"><a class="header" href="#cview-crystal-structure-visualization--analysis">CView: Crystal Structure Visualization &amp; Analysis</a></h1>
 <p><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License">
-<img src="https://img.shields.io/badge/rust-1.75%2B-orange.svg" alt="Language">
+<img src="https://img.shields.io/badge/rust-1.87%2B-orange.svg" alt="Language">
 <img src="https://img.shields.io/badge/Toolkit-GTK4-46a946?logo=gtk&amp;logoColor=white" alt="GTK4">
 <img src="https://img.shields.io/badge/Linux-FCC624?logo=linux&amp;logoColor=black" alt="Linux">
 <img src="https://img.shields.io/badge/Windows-fcc624?logo=microsoft&amp;logoColor=white" alt="Windows">
@@ -254,7 +254,7 @@ The largest molecule we have tested is of $6000$ atoms core shell polymer.</p>
 <tbody>
 <tr><td style="text-align: left"><strong>Fast &amp; Lightweight</strong></td><td style="text-align: left">Built on Rust/GTK4. The main viewer needs no GPU; the 3D charge density view and the trajectory player use OpenGL 3.3, which any laptop from the last decade provides.</td></tr>
 <tr><td style="text-align: left"><strong>Analysis First</strong></td><td style="text-align: left">Dedicated tools for <a href="#high-symmetry-k-points-and-k-path">K-Paths</a>, <a href="#surface-slabs-building">Slabs</a>, and <a href="#voids-analysis">Void Analysis</a>.</td></tr>
-<tr><td style="text-align: left"><strong>DFT Ready</strong></td><td style="text-align: left">Native support for VASP (including every step of a <code>vasprun.xml</code>), Quantum Espresso and SPRKKR. LAMMPS dumps are read too — a dump is the same box-plus-coordinates trajectory data as the others, just from a classical-MD code, so it reuses the same reader rather than widening CView’s scope. Relaxations and MD runs play back in the <a href="#trajectories-relaxation-and-md">Trajectory Player</a>.</td></tr>
+<tr><td style="text-align: left"><strong>DFT Ready</strong></td><td style="text-align: left">Native support for VASP (including every step of a <code>vasprun.xml</code>), Quantum Espresso and SPRKKR. LAMMPS dumps are read too — a dump is the same box-plus-coordinates trajectory data as the others, just from a classical-MD code, so it reuses the same reader rather than widening CView’s scope. With the data file’s bonds, polymers can be shown as backbone tubes or lines, coloured by molecule. Relaxations and MD runs play back in the <a href="#trajectories-relaxation-and-md">Trajectory Player</a>.</td></tr>
 <tr><td style="text-align: left"><strong>Magnetism</strong></td><td style="text-align: left">Moments from VASP, Quantum Espresso, magnetic CIF and mumax3/OOMMF files shown as colour-coded arrows; build antiferromagnetic cells from a propagation vector and write the <code>MAGMOM</code> / <code>starting_magnetization</code> for the calculation. See <a href="#magnetism">Magnetism</a>.</td></tr>
 <tr><td style="text-align: left"><strong>Publication Quality</strong></td><td style="text-align: left">Export high-resolution PNG, PDF, and SVG figures with Cairo-based rendering, and journal-ready <a href="#3d-isosurfaces">3D charge density figures</a> at a physical size and dpi, with <a href="#orbital-glyphs-dftu">DFT+U orbitals</a> drawn on their atoms.</td></tr>
 </tbody>
@@ -270,7 +270,7 @@ The largest molecule we have tested is of $6000$ atoms core shell polymer.</p>
 <li><strong><a href="#high-symmetry-k-points-and-k-path">K-Path Visualization</a></strong>: Brillouin zone construction and HSP selection.</li>
 <li><strong><a href="#xrd-simulation">XRD Simulation</a></strong>: Structure factors and powder diffraction patterns.</li>
 <li><strong><a href="#surface-slabs-building">Surface Slabs</a></strong>: Creating vacuum-padded slabs for surface science.</li>
-<li><strong><a href="#charge-density-visualization">Charge Density</a></strong>: Charge Density analysis</li>
+<li><strong><a href="#post-processing">Post-processing</a></strong>: DFT output files: <a href="#charge-density-visualization">Charge Density</a> (CHGCAR slices and isosurfaces)</li>
 <li><strong><a href="#magnetism">Magnetism</a></strong>: Magnetic moments, ordered cells and spin textures</li>
 </ul>
 </li>
@@ -290,7 +290,7 @@ cargo run --release
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th style="text-align: left">Format</th><th style="text-align: center">VASP</th><th style="text-align: center">Quantum Espresso</th><th style="text-align: center">SPRKKR</th><th style="text-align: center">CIF / XYZ</th><th style="text-align: center">PDB</th><th style="text-align: center">LAMMPS dump</th></tr>
+<tr><th style="text-align: left">Format</th><th style="text-align: center">VASP</th><th style="text-align: center">Quantum Espresso</th><th style="text-align: center">SPRKKR</th><th style="text-align: center">CIF / XYZ</th><th style="text-align: center">PDB</th><th style="text-align: center">LAMMPS dump / data</th></tr>
 </thead>
 <tbody>
 <tr><td style="text-align: left"><strong>Read</strong></td><td style="text-align: center">🟢</td><td style="text-align: center">🟢</td><td style="text-align: center">🟢</td><td style="text-align: center">🟢</td><td style="text-align: center">🟢</td><td style="text-align: center">🟢</td></tr>
@@ -384,21 +384,22 @@ cargo run --release
 </ol>
 <p><strong>That’s it!</strong> CView is now installed and ready to use.</p>
 <hr>
-<h2 id="macos-intel--apple-silicon"><a class="header" href="#macos-intel--apple-silicon"><span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/></svg></span> macOS (Intel &amp; Apple Silicon)</a></h2>
+<h2 id="macos-apple-silicon"><a class="header" href="#macos-apple-silicon"><span class="fa-svg"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/></svg></span> macOS (Apple Silicon)</a></h2>
+<p>CView for macOS needs a Mac with Apple Silicon (M1 or later) and macOS 15 or newer. Version 1.3.7 was the last one with a download for Intel Macs.</p>
 <h3 id="step-by-step-installation-1"><a class="header" href="#step-by-step-installation-1">Step-by-Step Installation</a></h3>
 <ol>
 <li>
 <p><strong>Download the disk image</strong></p>
 <ul>
 <li>Go to: <a href="https://github.com/mavensgroup/cview/releases/latest"><strong>CView Releases</strong></a></li>
-<li>Click on: <strong><code>cview-macos.dmg</code></strong> (15.9 MB)</li>
+<li>Click on: <strong><code>cview-macos-arm64.dmg</code></strong></li>
 <li>The file will download to your Downloads folder</li>
 </ul>
 </li>
 <li>
 <p><strong>Open the DMG file</strong></p>
 <ul>
-<li>Find <code>cview-macos.dmg</code> in Downloads</li>
+<li>Find <code>cview-macos-arm64.dmg</code> in Downloads</li>
 <li>Double-click to open it</li>
 <li>A new window will appear showing the CView icon</li>
 </ul>
@@ -481,7 +482,7 @@ flatpak run org.mavensgroup.cview
 </thead>
 <tbody>
 <tr><td><strong>Windows 10/11</strong></td><td><code>cview-installer.exe</code></td><td>19.8 MB</td><td>Run installer, click “Next”</td></tr>
-<tr><td><strong>macOS</strong> (Intel/M1/M2/M3)</td><td><code>cview-macos.dmg</code></td><td>15.9 MB</td><td>Drag to Applications</td></tr>
+<tr><td><strong>macOS 15+</strong> (Apple Silicon)</td><td><code>cview-macos-arm64.dmg</code></td><td>24 MB</td><td>Drag to Applications</td></tr>
 <tr><td><strong>Linux</strong> (any distribution)</td><td><code>cview.flatpak</code></td><td>1.11 MB</td><td><code>flatpak install</code></td></tr>
 </tbody>
 </table>
@@ -595,6 +596,22 @@ sudo apt install libgtk-4-dev libadwaita-1-dev
 <pre><code class="language-bash">flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 </code></pre>
 <hr>
+<h3 id="cview-closed-unexpectedly"><a class="header" href="#cview-closed-unexpectedly">CView closed unexpectedly</a></h3>
+<p>When CView stops because of an error in its own code, it saves what happened in a file called <code>crash.log</code>, and at the next start the System Log says so. Please attach that file to your bug report. It holds the CView version, the error and where in the code it happened, and nothing from your files.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">System</th><th style="text-align: left">Where <code>crash.log</code> is</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left">Windows</td><td style="text-align: left"><code>%APPDATA%\example\cview\config\crash.log</code> (paste into the Explorer address bar)</td></tr>
+<tr><td style="text-align: left">macOS</td><td style="text-align: left"><code>~/Library/Application Support/com.example.cview/crash.log</code></td></tr>
+<tr><td style="text-align: left">Linux (Flatpak)</td><td style="text-align: left"><code>~/.var/app/org.mavensgroup.cview/config/cview/crash.log</code></td></tr>
+<tr><td style="text-align: left">Linux (built from source)</td><td style="text-align: left"><code>~/.config/cview/crash.log</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>If there is no <code>crash.log</code>, the cause was outside CView’s own code: a graphics driver, for example. On Windows, open <strong>Event Viewer → Windows Logs → Application</strong> and look for an <em>Application Error</em> entry for <code>cview.exe</code> at that time; its <em>Faulting module name</em> and <em>Exception code</em> tell us where it happened.</p>
 <h2 id="still-having-issues"><a class="header" href="#still-having-issues">Still Having Issues?</a></h2>
 <ol>
 <li>Check the <a href="https://github.com/mavensgroup/cview/issues">GitHub Issues</a> page</li>
@@ -635,7 +652,8 @@ CView automatically detects the file type based on extension and content. You ca
 <tr><td style="text-align: left"><strong>VASP</strong></td><td style="text-align: left"><code>POSCAR</code>, <code>CONTCAR</code>, <code>.vasp</code></td><td style="text-align: left">Standard VASP structure inputs and outputs. Magnetic moments are read from an <code>INCAR</code> or <code>OUTCAR</code> in the same folder.</td></tr>
 <tr><td style="text-align: left"><strong>VASP run</strong></td><td style="text-align: left"><code>vasprun.xml</code> (any name; recognised by content)</td><td style="text-align: left">Every ionic step of a relaxation or MD run, with its energy and largest force, and its magnetic moments.</td></tr>
 <tr><td style="text-align: left"><strong>Quantum Espresso</strong></td><td style="text-align: left"><code>.in</code>, <code>.out</code>, <code>.pwi</code>, <code>.qe</code></td><td style="text-align: left">Inputs, and every geometry of a relax, vc-relax or MD output (starting with the input structure), with energies, forces and magnetic moments.</td></tr>
-<tr><td style="text-align: left"><strong>LAMMPS</strong></td><td style="text-align: left"><code>.dump</code>, <code>.lammpstrj</code>, <code>.dat</code>, any name starting with <code>ITEM: TIMESTEP</code></td><td style="text-align: left">Text dumps: wrapped, scaled or unwrapped positions; orthogonal or triclinic boxes; every frame. Species come from an <code>element</code> or <code>mass</code> column, otherwise atoms are shown as <code>Type n</code>.</td></tr>
+<tr><td style="text-align: left"><strong>LAMMPS</strong></td><td style="text-align: left"><code>.dump</code>, <code>.lammpstrj</code>, <code>.dat</code>, any name starting with <code>ITEM: TIMESTEP</code></td><td style="text-align: left">Text dumps: wrapped, scaled or unwrapped positions; orthogonal or triclinic boxes; every frame. Species come from an <code>element</code> or <code>mass</code> column, else from a data file beside the dump, otherwise atoms are shown as <code>Type n</code>. A <code>mol</code> column is read. See <a href="#molecular-systems-lammps">Molecular systems</a>.</td></tr>
+<tr><td style="text-align: left"><strong>LAMMPS data</strong></td><td style="text-align: left"><code>.data</code>, <code>.lmp</code>, <code>.lammps</code>, <code>.dat</code>, <code>data.*</code> (recognised by content)</td><td style="text-align: left"><code>read_data</code> files: box, atoms (styles atomic, charge, bond, angle, molecular, full; image flags applied), masses (giving the elements) and bonds. Coefficients, angles, dihedrals and impropers are skipped.</td></tr>
 <tr><td style="text-align: left"><strong>SPR-KKR</strong></td><td style="text-align: left"><code>.pot</code>, <code>.pot_new</code>, <code>.sys</code></td><td style="text-align: left">Munich SPR-KKR potential and system files. Chemical disorder (CPA sites with several occupants) is read as mixed sites and written back as CPA sites. Reading needs nothing extra (<code>.pot</code>, <code>.pot_new</code>, <code>.pot_out</code>). Writing uses CView’s own writer by default; set the environment variable <code>CVIEW_PYTHON</code> to a Python that has ase2sprkkr to write with ase2sprkkr instead — an optional improvement, never a requirement (see <a href="#exporting-a-disordered-alloy-to-spr-kkr">Building Structures</a>).</td></tr>
 <tr><td style="text-align: left"><strong>XYZ</strong></td><td style="text-align: left"><code>.xyz</code></td><td style="text-align: left">Cartesian coordinates (Standard and Extended XYZ, including a <code>magmoms</code> column).</td></tr>
 <tr><td style="text-align: left"><strong>OVF</strong></td><td style="text-align: left"><code>.ovf</code>, <code>.omf</code>, <code>.ohf</code></td><td style="text-align: left">Magnetization textures from mumax3, OOMMF and Spirit (OVF 1.0 and 2.0, text or binary), one arrow per mesh cell. See <a href="#ovf-files-mumax3-oommf-spirit">Magnetism</a>.</td></tr>
@@ -643,9 +661,17 @@ CView automatically detects the file type based on extension and content. You ca
 </tbody>
 </table>
 </div>
+<p><strong>What CView does with special cases:</strong></p>
+<ul>
+<li><strong>CIF with several structures</strong> (several <code>data_</code> blocks): the first block with a cell and atoms is opened. The System Log lists the others.</li>
+<li><strong>CIF with a space-group symbol or number but no symmetry operations</strong>: the operations are taken from the symbol. If the symbol does not say which origin or setting is meant, CView picks the one that agrees with the chemical formula in the file, and the System Log says which one it used.</li>
+<li><strong>CIF coordinates rounded to a few digits</strong> (<code>0.3333</code> for 1/3): an atom within 0.05 Å of a symmetry element is put on it, so it is not doubled.</li>
+<li><strong>POSCAR/CHGCAR with a negative scale factor</strong>: it is the cell volume in Å³, as in VASP.</li>
+<li><strong>A file that is damaged or has no atoms</strong>: CView says what is wrong and opens nothing.</li>
+</ul>
 <blockquote class="blockquote-tag blockquote-tag-note">
 <p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Note</p>
-<p><strong>Why LAMMPS, in a DFT-oriented tool?</strong> A LAMMPS dump is, at its core, the same data CView already parses for every other trajectory: a box plus a per-atom coordinate list, one frame after another — structurally the same problem as an Extended XYZ trajectory or a QE <code>vc-relax</code> log, just with LAMMPS’s own column layout. Reading it slots into the trajectory machinery built for <code>vasprun.xml</code>/QE/MD output rather than opening a new area of the code. CView does not run LAMMPS, does not know about force fields, and writes no LAMMPS input — it is a geometry viewer for a dump file someone already produced, exactly as it is for a VASP or QE run.</p>
+<p><strong>Why LAMMPS, in a DFT-oriented tool?</strong> A LAMMPS dump is, at its core, the same data CView already parses for every other trajectory: a box plus a per-atom coordinate list, one frame after another — structurally the same problem as an Extended XYZ trajectory or a QE <code>vc-relax</code> log, just with LAMMPS’s own column layout. Reading it slots into the trajectory machinery built for <code>vasprun.xml</code>/QE/MD output rather than opening a new area of the code. CView does not run LAMMPS, reads no force-field parameters (only the bond list and masses of a data file), and writes no LAMMPS input — it is a geometry viewer for a dump file someone already produced, exactly as it is for a VASP or QE run.</p>
 </blockquote>
 <h3 id="trajectories-relaxation-and-md"><a class="header" href="#trajectories-relaxation-and-md">Trajectories (Relaxation and MD)</a></h3>
 <p>Files with several frames — <code>vasprun.xml</code>, Quantum Espresso relax/MD output, LAMMPS dumps — open as one structure in the main view: the <strong>first</strong> or <strong>last</strong> frame, set in <code>Preferences → General → Relaxation / MD files open at</code>. All frames are kept. A series of OVF magnetization snapshots (mumax3, OOMMF, Spirit) is a trajectory too, and opens at the snapshot you chose; see <a href="#snapshot-series-movies">Magnetism</a>.</p>
@@ -659,6 +685,31 @@ CView automatically detects the file type based on extension and content. You ca
 <li><strong>Save Image…</strong> writes the 3D view as a PNG at twice the window’s resolution, supersampled, with the colour legend.</li>
 <li>A single OVF snapshot opens in the player too, without the transport controls, the plot or Show in Main View, for the tilted view and its Q and R readout.</li>
 </ul>
+<h3 id="molecular-systems-lammps"><a class="header" href="#molecular-systems-lammps">Molecular systems (LAMMPS)</a></h3>
+<p>A polymer melt or a solvated system of tens of thousands of atoms is unreadable as balls and sticks, and its bonds are not a matter of distance: the force field defines them. CView takes them from the LAMMPS <strong>data file</strong>:</p>
+<ul>
+<li><strong>Opening a dump</strong> looks in the same folder for a data file with the same number of atoms (<code>*.data</code>, <code>*.lmp</code>, <code>*.lammps</code>, <code>*.dat</code> or <code>data.*</code>; one with the dump’s name wins, then the newest). Its masses name the elements of a dump that has only <code>type</code>, and its bonds are drawn instead of searching for neighbours. The System Log says which file was used. If the data file is elsewhere, use <code>File → Load LAMMPS Topology…</code> with the dump’s tab open (this resets the tab’s undo history, as opening a file does). The atom IDs must match the dump’s.</li>
+<li><strong>Opening a data file</strong> on its own shows the system it describes.</li>
+<li><strong>Molecules</strong> are the bonded pieces of the system. The molecule ID column is used only when there are no bonds: files disagree on what it means (CHARMM-GUI writes the residue number there, the same in every chain).</li>
+<li><strong>Whole molecules.</strong> Positions in a dump are wrapped atom by atom, which cuts chains at the box faces. CView moves atoms by box vectors so that every molecule is whole, then each molecule so that its centre is in the box. With bonds this follows the bond graph; with only molecule IDs, neighbouring atoms in the file with the same ID. Every frame is treated the same way, so the Trajectory Player shows whole molecules too. Periodic images are not drawn.</li>
+</ul>
+<p>A tab with a topology has a <strong>Molecules</strong> group at the top of the element list in the sidebar:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Control</th><th style="text-align: left">What it does</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><strong>Show: Atoms</strong></td><td style="text-align: left">Ball and stick, with the file’s bonds.</td></tr>
+<tr><td style="text-align: left"><strong>Show: Lines</strong></td><td style="text-align: left">Bonds only, as thin lines in the colours of their two atoms; atoms without bonds (ions) as dots. The fastest view of a large system.</td></tr>
+<tr><td style="text-align: left"><strong>Show: Backbone tube</strong></td><td style="text-align: left">A smooth tube along each chain: the longest path through its non-hydrogen atoms. Side groups are left out; molecules too small for a backbone (fewer than 6 heavy atoms: water, ions, small solvents) are drawn as lines. Tube thickness follows the bond radius under Appearance.</td></tr>
+<tr><td style="text-align: left"><strong>Colour by molecule</strong></td><td style="text-align: left">One colour per molecule (64 colours, repeating), for atoms, lines and tubes.</td></tr>
+<tr><td style="text-align: left"><strong>Hide hydrogens</strong></td><td style="text-align: left">Leaves hydrogens and their bonds out.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Systems above 2000 atoms open with chains as tubes (or lines when there are no chains) and colour by molecule. Picked atoms are ringed in the Lines and Backbone views.</p>
+<p><strong>What still means something.</strong> Positions are in the dump’s length unit (Å for <code>units real</code> and <code>metal</code>, σ for <code>lj</code>), so distances, angles and bond lengths measured in CView are real. The crystallographic analyses (symmetry, band path, XRD, bond valence, Bravais lattice, voids) assume a crystal: on an amorphous MD box their results say nothing. The Trajectory Player uses the file’s bonds but draws balls and sticks only.</p>
 <h3 id="tab-management"><a class="header" href="#tab-management">Tab Management</a></h3>
 <p>CView uses a tabbed interface to handle multiple structures simultaneously. The application employs a <strong>smart loading strategy</strong> to keep the workspace clean:</p>
 <ul>
@@ -721,7 +772,7 @@ CView automatically detects the file type based on extension and content. You ca
 <li><strong>View Controls</strong>: Camera orientation, rotation center</li>
 <li><strong>Appearance</strong>: Atom size, bond thickness, colors</li>
 <li><strong>Bond Valence</strong>: BVS-based coloring (see <a href="#bond-valence-sum-bvs">BVS Guide</a>)</li>
-<li><strong>Element Colors</strong>: Per-element colour, transparency, and polyhedra controls</li>
+<li><strong>Element Colors</strong>: Per-element colour, transparency, and polyhedra controls; for a LAMMPS system with a topology, the <strong>Molecules</strong> group comes first (see <a href="#molecular-systems-lammps">Molecular systems</a>)</li>
 </ol>
 <p>Under <strong>Appearance</strong>, a structure with magnetic moments also uses the <strong>Magnetic Moments</strong> group: show or hide the arrows, draw them without the atom spheres, set their length and choose how they are coloured. See <a href="#showing-the-moments">Magnetism</a>.</p>
 <h3 id="color-modes"><a class="header" href="#color-modes">Color Modes</a></h3>
@@ -899,7 +950,9 @@ with tolerance $t$ (default 1.15, set in Preferences and in the Bond Rules windo
 <li><strong>Band Path</strong> (<code>Analysis → Band Path...</code>): Reciprocal space path generation for band structures.</li>
 <li><strong>Void Analysis</strong> (<code>Analysis → Void Analysis...</code>): Porosity and intercalation site analysis.</li>
 </ol>
-<p><strong>Charge Density</strong> is opened separately from <strong>Analysis → Charge Density</strong>; it is not a tab in the Analysis window.</p>
+<h3 id="not-for-meshes-and-molecular-systems"><a class="header" href="#not-for-meshes-and-molecular-systems">Not for meshes and molecular systems</a></h3>
+<p>Symmetry, Band Path and Void Analysis are for crystals. For an <strong>OVF magnetization mesh</strong> and a <strong>LAMMPS molecular system</strong> (one with bonds, or with several molecules), their pages say so instead of computing; for an OVF mesh the XRD page does too. A LAMMPS crystal, with no bonds, is treated as a crystal. <strong>Structure → Toggle Primitive/Conventional</strong> and <strong>Structure → Space Group &amp; Sites</strong> refuse such systems with a message in the System Log.</p>
+<p><strong>Charge Density</strong> reads a DFT output file rather than working from the structure, so it is under <strong>Post-process → Charge Density…</strong>; see <a href="#post-processing">Post-processing</a>.</p>
 <p><strong>Slab generation</strong> changes the structure, so it is not part of the read-only Analysis window. It has its own window under <strong>Structure → Slab…</strong>; see <a href="#surface-slabs-building">Surface Slabs</a>.</p>
 <h2 id="documentation-modules"><a class="header" href="#documentation-modules">Documentation Modules</a></h2>
 <p>Detailed physical derivation and algorithmic implementation for each tool are provided below:</p>
@@ -947,8 +1000,16 @@ $$r_{frac} = M_{lattice}^{-1} \cdot r_{cart}$$</li>
 $$R \cdot r + t \equiv r’ \pmod 1$$
 where $r$ and $r’$ are atomic positions of the same species.</li>
 </ol>
-<h3 id="tolerance-symprec"><a class="header" href="#tolerance-symprec">Tolerance (<code>SYMPREC</code>)</a></h3>
-<p>The code applies a default symmetry precision (<code>SYMPREC</code>) of <strong>1e-4 Å</strong>. This tolerance is shared by symmetry analysis, k-path generation, and primitive/conventional-cell conversion.</p>
+<h3 id="tolerance"><a class="header" href="#tolerance">Tolerance</a></h3>
+<p>The tolerance is how far an atom may be from its symmetric place and still count as being there. It is <strong>0.01 Å</strong> unless you change it in the Symmetry tab, and CView remembers your value. Symmetry analysis, the band path, the primitive/conventional conversion and the Space Group Builder all use the same one.</p>
+<ul>
+<li>A structure relaxed without symmetry, or one with rounded coordinates, is often off by about 0.001 Å. With a smaller tolerance such a structure is found as <em>P</em>1.</li>
+<li>A real distortion smaller than the tolerance is not seen. To study one, lower the tolerance in the Symmetry tab.</li>
+<li>When a looser tolerance would give a higher space group, the tab says so under the tolerance.</li>
+<li>Converting to the primitive or conventional cell puts the atoms exactly on their symmetric places, so they can move by up to the tolerance. The System Log gives the largest shift.</li>
+</ul>
+<p>The SPR-KKR potential writer keeps its own strict tolerance of 0.0001 Å.</p>
+<p>Up to version 1.3.7 the tolerance was fixed at 0.0001 Å.</p>
 <h2 id="outputs"><a class="header" href="#outputs">Outputs</a></h2>
 <p>The module returns a <code>SymmetryInfo</code> struct containing:</p>
 <ul>
@@ -958,6 +1019,7 @@ where $r$ and $r’$ are atomic positions of the same species.</li>
 </ul>
 <h2 id="usage-reference"><a class="header" href="#usage-reference">Usage Reference</a></h2>
 <p>This analysis is performed “read-only” regarding the structure; it calculates descriptors without altering the atomic coordinates of the active tab.</p>
+<p>A structure without atoms, or with a cell of zero volume, has no symmetry to find: the tab says so.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="xrd-simulation"><a class="header" href="#xrd-simulation">XRD Simulation</a></h1>
 <p>The X-Ray Diffraction (XRD) module simulates the powder diffraction pattern for the loaded structure. It utilizes <strong>Kinematic Diffraction Theory</strong>, assuming ideal interactions without primary extinction or multiple scattering events.</p>
@@ -993,8 +1055,13 @@ I_{calc} &amp;= |F_{hkl}|^2 \times LP(\theta)
 <p>In powder diffraction, symmetry-equivalent planes (e.g., $(100)$ and $(010)$ in cubic systems) diffract at the same angle. The code algorithmically sorts peaks by $2\theta$ and merges peaks falling within a narrow tolerance ($0.05^\circ$), summing their intensities to account for multiplicity.</p>
 <h3 id="6-match-with-experiment"><a class="header" href="#6-match-with-experiment">6. Match with Experiment</a></h3>
 <p>You can load the experimental ascii/xlsx file to compare the xrd using the “<code>Load Experiment</code>” button.</p>
+<h2 id="the-plot"><a class="header" href="#the-plot">The plot</a></h2>
+<p>Set the $2\theta$ range, peak width and wavelength, then press <strong>Recalculate</strong>. The simulated pattern is scaled so its highest point is 100 %. A measured pattern is scaled to its own maximum and drawn under it.</p>
+<p>Peaks above 1.5 % carry their $(h,k,l)$. Where peaks crowd, the strongest keeps its label and the ones beside it go without; narrow the $2\theta$ range to see them.</p>
+<p>The figure follows the plot style set in <strong>Preferences → Export / Plot</strong> (see <a href="#plot-style">Plot style</a>), including its size. <strong>Save Figure…</strong> writes it as PDF, SVG or PNG, chosen by the file’s extension.</p>
 <h2 id="settings-1"><a class="header" href="#settings-1">Settings</a></h2>
 <ul>
+<li><strong>FWHM</strong>: Width of the simulated peaks (Gaussian, the same at every angle); $0.2^\circ$ by default.</li>
 <li><strong>Wavelength</strong>: Defaults to Cu K$\alpha_1$ ($1.5406 Å$), but is editable in the XRD tab.</li>
 <li><strong>Range</strong>: Defaults to $10^\circ$ to $90^\circ$ $2\theta$; both limits are editable.</li>
 <li><strong>Filtering</strong>: Peaks with intensity $\leq 10^{-4}$ relative to the maximum are discarded to reduce noise.</li>
@@ -1019,6 +1086,17 @@ I_{calc} &amp;= |F_{hkl}|^2 \times LP(\theta)
 <li><strong>Linear Path</strong>: A sequence of k-points (e.g., $\Gamma \rightarrow X \rightarrow W \rightarrow K \rightarrow \Gamma$) for band structure plotting.</li>
 <li><strong>Wireframe</strong>: A list of Cartesian line segments representing the edges of the first Brillouin Zone, used for 3D visualization in the UI.</li>
 </ol>
+<h3 id="which-cell-the-k-points-belong-to"><a class="header" href="#which-cell-the-k-points-belong-to">Which cell the k-points belong to</a></h3>
+<p>Fractional k-points only mean something together with a cell: the same numbers used with another cell are other points. CView writes the exported <code>KPOINTS</code> for a cell you can save:</p>
+<ul>
+<li>If the structure shown is already primitive, the points are for <strong>that cell, as it is</strong>.</li>
+<li>If not, they are for the primitive cell from <code>Structure → Toggle Primitive/Conventional</code>. Switch to it, save it as the <code>POSCAR</code>, and use the two together. The Band Path tab reminds you of this.</li>
+</ul>
+<p>The first line of the exported file says which of the two it is.</p>
+<p>The points themselves are the Setyawan–Curtarolo ones. Their tables assume a certain choice of axes: sorted lengths for orthorhombic cells, and a reduced cell for C-centred monoclinic ones. CView makes that choice internally and then converts the points to your cell, so any setting of the axes gives the same path.</p>
+<blockquote>
+<p><strong>Check older exports.</strong> Up to version 1.3.7, <code>KPOINTS</code> files for monoclinic and base-centred orthorhombic crystals could be in the axes of a different primitive cell than the one CView gave, and some points of face-centred orthorhombic and C-centred monoclinic crystals were in the wrong place. For body-centred orthorhombic crystals the names X/Y and R/S could be swapped. Export these again before you rely on them.</p>
+</blockquote>
 <h3 id="coordinate-systems"><a class="header" href="#coordinate-systems">Coordinate Systems</a></h3>
 <p>The internal logic handles the matrix multiplication to convert between:</p>
 <ul>
@@ -1239,8 +1317,25 @@ Where:</p>
 <p>Combine BVS coloring with <a href="#coordination-polyhedra">polyhedra visualization</a> to simultaneously see coordination geometry and electronic state.</p>
 </blockquote>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="post-processing"><a class="header" href="#post-processing">Post-processing</a></h1>
+<p>The <strong>Post-process</strong> menu holds the tools that read what a DFT run wrote, as opposed to the <a href="#analysis-tools">Analysis</a> tools, which work from the loaded structure alone. Its entries are grouped in labelled sections:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Section</th><th style="text-align: left">Entry</th><th style="text-align: left">Reads</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><strong>Volumetric</strong></td><td style="text-align: left"><a href="#charge-density-visualization">Charge Density…</a></td><td style="text-align: left">VASP <code>CHGCAR</code> (charge and magnetization density), XSF (<code>*.xsf</code> 3D datagrid), Gaussian Cube (<code>*.cube</code> / <code>*.cub</code>), and Quantum ESPRESSO <code>pp.x</code> <code>filplot</code>, with difference mode, 2D slices and 3D isosurfaces</td></tr>
+<tr><td style="text-align: left"><strong>Electronic</strong></td><td style="text-align: left"><a href="#density-of-states">Density of States…</a></td><td style="text-align: left">VASP <code>DOSCAR</code> or <code>vasprun.xml</code>, Quantum ESPRESSO <code>dos.x</code> (<code>*.dos</code>) / <code>projwfc.x</code> (<code>*.pdos_tot</code>, <code>*.pdos_atm#…</code>), SPR-KKR <code>*.dos</code>: total, per atom type, per atom and per orbital, spin-resolved</td></tr>
+<tr><td style="text-align: left"></td><td style="text-align: left"><a href="#band-structure">Band Structure…</a></td><td style="text-align: left">VASP <code>vasprun.xml</code>, <code>EIGENVAL</code>, <code>PROCAR</code>; Quantum ESPRESSO bands XML (<code>data-file-schema.xml</code> / <code>&lt;prefix&gt;.xml</code>) and <code>bands.x</code> output (with <code>projwfc.x</code> fat bands): bands along the k-path, spin-resolved, fat bands per atom type, chosen atoms and orbital, and spin direction in VASP spin–orbit runs</td></tr>
+<tr><td style="text-align: left"></td><td style="text-align: left"><a href="#bloch-spectral-function">Bloch Spectral Function…</a></td><td style="text-align: left">SPR-KKR <code>*.bsf</code>: A(k, E) along the k-path or on a plane of k, total, per spin, spin polarisation, per site</td></tr>
+</tbody>
+</table>
+</div>
+<p>See <a href="#to-do">To Do</a> for upcoming post-processing tools.</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="charge-density-visualization"><a class="header" href="#charge-density-visualization">Charge Density Visualization</a></h1>
-<p>The Charge Density module allows for the visual analysis of 3D volumetric data generated by <em>ab-initio</em> codes, specifically targeting VASP <code>CHGCAR</code> formats. This tool bridges the gap between raw electronic structure outputs and qualitative chemical bonding analysis.</p>
+<p>The Charge Density module allows for the visual analysis of 3D volumetric data generated by <em>ab-initio</em> codes: VASP <code>CHGCAR</code>, <strong>XSF</strong> (<code>*.xsf</code>, <code>BEGIN_DATAGRID_3D</code> from Quantum ESPRESSO <code>pp.x</code>, Wannier90, XCrySDen), <strong>Gaussian Cube</strong> (<code>*.cube</code> / <code>*.cub</code>, from QE <code>pp.x</code>, CP2K, GPAW, ORCA, Gaussian), and <strong>Quantum ESPRESSO <code>pp.x</code> <code>filplot</code></strong> files. Open it from <strong>Post-process → Charge Density…</strong> (see <a href="#post-processing">Post-processing</a>), or open a volumetric <code>.xsf</code>, <code>.cube</code> or <code>pp.x</code> <code>filplot</code> file directly via <strong>File → Open</strong>.</p>
 <p>The window has two pages, chosen at the top: <strong>Slice (2D)</strong> and <strong>3D Isosurface</strong>. Both use the files, difference mode and density channel selected on the right; every change applies immediately to both. The sliders you drag to shape the picture sit in a bar under the view and change with the page: slice position (or hkl offset) and number of isolines for the slice; the |ρ| histogram, isovalue and opacity for 3D.</p>
 <h2 id="core-features"><a class="header" href="#core-features">Core Features</a></h2>
 <h3 id="2d-slice-extraction"><a class="header" href="#2d-slice-extraction">2D Slice Extraction</a></h3>
@@ -1258,7 +1353,14 @@ Where:</p>
 <li><strong>Magnetization</strong>: The difference $\rho_{up} - \rho_{down}$. This channel automatically applies a diverging colormap to clearly delineate positive and negative magnetic moments.</li>
 </ul>
 <h2 id="difference-density-maps"><a class="header" href="#difference-density-maps">Difference Density Maps</a></h2>
-<p>A powerful feature of the module is the <strong>Difference Mode</strong>. You can load two distinct <code>CHGCAR</code> files (e.g., a combined system and an isolated adatom) to compute and visualize charge transfer.</p>
+<p>A powerful feature of the module is the <strong>Difference Mode</strong>. You can load any two compatible volumetric files (CHGCAR, XSF, Cube or QE <code>pp.x</code> on the same grid, e.g. a combined system and an isolated adatom) to compute and visualize charge transfer.</p>
+<h3 id="format-conventions-xsf-gaussian-cube-qe-ppx"><a class="header" href="#format-conventions-xsf-gaussian-cube-qe-ppx">Format conventions (XSF, Gaussian Cube, QE <code>pp.x</code>)</a></h3>
+<ul>
+<li><strong>Units.</strong> Values in XSF, Bohr-unit Cube and QE <code>pp.x</code> <code>filplot</code> files are in e/bohr³ (converted automatically to e/Å³ so enclosed charges and integrals match the cell electron count or spin moment). Cube files with negative grid counts (Å units) are kept in e/Å³.</li>
+<li><strong>Periodic grids.</strong> XSF files from QE <code>pp.x</code> and XCrySDen repeat the periodic boundary face <code>(nx+1, ny+1, nz+1)</code>; CView detects and strips the duplicate boundary plane so periodic slices and watertight 3D isosurfaces match the FFT grid seamlessly. Cube C-order (<code>z</code> fastest) grids are transposed to CView’s internal Fortran order (<code>x</code> fastest).</li>
+<li><strong>QE <code>pp.x</code> <code>filplot</code>.</strong> Supports both <code>ibrav = 0</code> explicit cell vectors and all standard QE Bravais lattices (<code>ibrav = 1..14</code> via <code>celldm(1..6)</code>), as well as padded FFT arrays (<code>nr1x &gt; nr1</code>).</li>
+<li><strong>Spin-polarized QE / Cube / XSF runs.</strong> Because <code>pp.x</code>, Cube and XSF store one scalar grid per file, CView automatically pairs matching total and spin files in the same directory when their grid, unit cell and atoms match: QE <code>pp.x</code> <code>filplot</code> pairs <code>plot_num = 0</code> with <code>plot_num = 6</code> regardless of filename; Cube and XSF pair matching stems such as <code>*_rho</code> + <code>*_spin</code> (<code>*_charge</code>/<code>*_tot</code> + <code>*_mag</code>/<code>*_spol</code>) or <code>*_up</code> + <code>*_dn</code> (<code>*_down</code>/<code>*_alpha</code>/<code>*_beta</code>), unlocking all four channels (<strong>Total</strong>, <strong>Spin-up</strong>, <strong>Spin-down</strong>, <strong>Magnetization</strong>). You can also attach any spin-polarization file manually with <strong>Load Spin Density (ρ↑ − ρ↓)</strong>. Single signed fields (such as a standalone <code>plot_num = 6</code> file, difference grid, or Wannier orbital) are also detected automatically on the 3D page and shown with ± lobes.</li>
+</ul>
 <p>The software calculates $\Delta\rho(r) = \rho_A(r) - \rho_B(r)$ on the fly, allowing you to visually identify regions of electron accumulation and depletion.</p>
 <blockquote class="blockquote-tag blockquote-tag-tip">
 <p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M8 1.5c-2.363 0-4 1.69-4 3.75 0 .984.424 1.625.984 2.304l.214.253c.223.264.47.556.673.848.284.411.537.896.621 1.49a.75.75 0 0 1-1.484.211c-.04-.282-.163-.547-.37-.847a8.456 8.456 0 0 0-.542-.68c-.084-.1-.173-.205-.268-.32C3.201 7.75 2.5 6.766 2.5 5.25 2.5 2.31 4.863 0 8 0s5.5 2.31 5.5 5.25c0 1.516-.701 2.5-1.328 3.259-.095.115-.184.22-.268.319-.207.245-.383.453-.541.681-.208.3-.33.565-.37.847a.751.751 0 0 1-1.485-.212c.084-.593.337-1.078.621-1.489.203-.292.45-.584.673-.848.075-.088.147-.173.213-.253.561-.679.985-1.32.985-2.304 0-2.06-1.637-3.75-4-3.75ZM5.75 12h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5ZM6 15.25a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1-.75-.75Z"></path></svg>Tip</p>
@@ -1383,6 +1485,345 @@ Where:</p>
 </ul>
 <p>This ensures the 2D visualization accurately reflects the crystallographic geometry, not just a rectangular crop.</p>
 <p><strong>Visual cue</strong>: The slice boundary polygon is drawn in a contrasting color (e.g., white on dark background).</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="density-of-states"><a class="header" href="#density-of-states">Density of States</a></h1>
+<p><strong>Post-process → Density of States…</strong> plots a density of states written by a DFT code. It reads:</p>
+<ul>
+<li><strong>VASP</strong> <code>DOSCAR</code>, or the DOS inside <code>vasprun.xml</code> when there is no DOSCAR: total DOS, and the projected DOS when <code>LORBIT</code> is set (10 or 11/12), per atom type, per atom and per orbital. It handles spin-polarized, non-spin-polarized and non-collinear (spin–orbit) runs.</li>
+<li><strong>Quantum ESPRESSO</strong> <code>dos.x</code> (<code>*.dos</code>) and <code>projwfc.x</code> (<code>*.pdos_tot</code>, <code>*.pdos_atm#…</code>): total DOS, and per atom type, per atom and per orbital when <code>projwfc.x</code> files are present.</li>
+<li><strong>SPR-KKR</strong> <code>&lt;dataset&gt;_DOS.dos</code>, written by <code>TASK DOS</code>.</li>
+</ul>
+<h2 id="opening-a-file"><a class="header" href="#opening-a-file">Opening a file</a></h2>
+<ul>
+<li>
+<p>From the menu, CView looks in the folder of the structure in the current tab:</p>
+<ul>
+<li>If the tab is a <code>vasprun.xml</code>, it reads the DOS from that file.</li>
+<li>Otherwise it opens the newest DOS file there (<code>DOSCAR*</code>, SPR-KKR or Quantum ESPRESSO <code>*.dos</code>, or QE <code>*.pdos_tot</code>), for example the DOSCAR beside the CONTCAR, the <code>.dos</code> beside a <code>.pot</code> or <code>nscf.out</code>, or a <code>projwfc.x</code> <code>.pdos_tot</code>.</li>
+<li>Failing that, it reads the newest <code>*vasprun*.xml</code> there (<code>vasprun.xml</code>, <code>1.vasprun.xml</code>, …).</li>
+</ul>
+<p><code>*_SCFSTART.dos</code> files are skipped: SPR-KKR writes them at the start of a self-consistent run, not as a DOS calculation.</p>
+</li>
+<li>
+<p>If nothing is found, the window opens empty. Use <strong>Open…</strong> to choose a file.</p>
+</li>
+<li>
+<p>If a file cannot be read, the window says why. The usual case is a <code>DOSCAR</code> with only its 5-line header: VASP writes the DOS near the end of a run, so that run stopped early or is still going.</p>
+</li>
+<li>
+<p><strong>File → Open</strong> on a DOSCAR, <code>.dos</code>, <code>.pdos_tot</code> or <code>.pdos_atm#…</code> file opens it straight in this window rather than as a structure. A <code>vasprun.xml</code> opened that way is a structure (its last ionic step); its DOS is read from this window’s <strong>Open…</strong>, or from the menu while its tab is active.</p>
+</li>
+</ul>
+<h2 id="the-plot-1"><a class="header" href="#the-plot-1">The plot</a></h2>
+<p>Energy runs along the horizontal axis as E − E<sub>F</sub> in eV, with the Fermi level dashed at zero. The DOS is in states/eV. SPR-KKR writes rydbergs and states/Ry; CView converts both.</p>
+<p>The plot shows the file’s data as written. CView never swaps, merges, smooths or corrects curves. With two spin channels, the file’s first channel (spin up) is drawn upward and the second (spin down) mirrored downward. <strong>Sum of spins</strong> adds the two instead.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Control</th><th style="text-align: left">What it does</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><strong>Show</strong></td><td style="text-align: left"><strong>Atom types</strong>: the total and one curve per type. <strong><em>X</em> orbitals</strong>: one type’s total and its orbitals. <strong>Chosen atoms</strong>: one curve per atom in the <strong>Atoms</strong> field. <strong>Chosen atoms: orbitals</strong>: the average of those atoms and its orbitals</td></tr>
+<tr><td style="text-align: left"><strong>s p d f</strong> / <strong>Single orbitals</strong></td><td style="text-align: left">Orbital views: summed over each l, or one by one (p<sub>y</sub>, p<sub>z</sub>, p<sub>x</sub>, d<sub>xy</sub>, …), which needs VASP <code>LORBIT = 11</code> or non-SOC QE <code>projwfc.x</code></td></tr>
+<tr><td style="text-align: left"><strong>Atoms</strong></td><td style="text-align: left">Atoms by number, from 1 in the file’s order (<code>POSCAR</code> or QE <code>ATOMIC_POSITIONS</code>): <code>3, 5-8</code> (VASP and QE)</td></tr>
+<tr><td style="text-align: left"><strong>From Selection</strong></td><td style="text-align: left">Fills <strong>Atoms</strong> with the atoms selected in the main view, when its current tab shows the same structure</td></tr>
+<tr><td style="text-align: left"><strong>Spin split</strong> / <strong>Sum of spins</strong></td><td style="text-align: left">Spin up above, spin down mirrored below; or their sum</td></tr>
+<tr><td style="text-align: left"><strong>Total DOS</strong> / <strong>Spin along x, y, z</strong></td><td style="text-align: left">Non-collinear runs, in place of the two above (see below)</td></tr>
+<tr><td style="text-align: left"><strong>Per atom</strong></td><td style="text-align: left">Atom types only: plot each type per atom rather than per formula unit. The total is then hidden, because it is per formula unit</td></tr>
+<tr><td style="text-align: left"><strong>Total</strong></td><td style="text-align: left">Show or hide the filled total</td></tr>
+<tr><td style="text-align: left">Curve switches</td><td style="text-align: left">Show or hide each type or orbital. A curve keeps its colour when others are hidden</td></tr>
+<tr><td style="text-align: left"><strong>E − E<sub>F</sub> from / to</strong></td><td style="text-align: left">Energy window, eV</td></tr>
+<tr><td style="text-align: left"><strong>DOS max</strong></td><td style="text-align: left">Fixed upper limit of the DOS axis; 0 fits the visible curves</td></tr>
+</tbody>
+</table>
+</div>
+<p>Per formula unit (SPR-KKR) or per cell (VASP, Quantum ESPRESSO) means each type is weighted by its sites in the cell and its concentration (for a CPA alloy component), so the type curves add up to the total.</p>
+<p>Curves of chosen atoms are per atom. Use them for a defect’s neighbours, for example, against the same element far from it.</p>
+<p>When a plot has more curves than its style has colours, the colours start again with dashed lines.</p>
+<p>Move the pointer over the plot to read every curve at that energy; with spin split, the readout shows up / down.</p>
+<h2 id="vasp-specifics"><a class="header" href="#vasp-specifics">VASP specifics</a></h2>
+<ul>
+<li><strong>vasprun.xml.</strong> CView reads the file as a stream and stops at the end of its DOS. The projected eigenvalues after it (the fat-band data, most of a <code>LORBIT</code> run’s file) are never read, so a 500 MB file opens in a fraction of a second. The atom types come from the file itself. The System Log notes two things about band-structure runs, while still drawing the data as written:
+<ul>
+<li>The k-points are a band path (line mode) rather than a sampling of the Brillouin zone, so the DOS VASP wrote sums the path’s k-points and is not the crystal’s DOS.</li>
+<li>In a non-self-consistent run (<code>ICHARG = 11</code>), VASP finds E<sub>F</sub> again from that run’s own k-points, so it can differ from the self-consistent run’s E<sub>F</sub>.</li>
+</ul>
+</li>
+<li><strong>Atom types.</strong> A DOSCAR has no element names, so CView reads the species and counts lines of the <code>CONTCAR</code> (or <code>POSCAR</code>) beside it, when that has the same number of atoms. Each species group in that file is one type. When a POSCAR lists the same element twice (<code>Ce Ce O</code>, for example a Ce³⁺ site with its own POTCAR or U), the two groups stay separate as <strong>Ce #1</strong> and <strong>Ce #2</strong>. Without a matching POSCAR, all atoms form one type, <strong>All atoms</strong>, and the System Log says so.</li>
+<li><strong>Orbitals.</strong> With <code>LORBIT = 11</code> the file has every lm component (p<sub>y</sub>, p<sub>z</sub>, p<sub>x</sub>, …). <strong>s p d f</strong> adds them up; <strong>Single orbitals</strong> shows each. An f channel that is zero for a type (O in a cell with Ce) is dropped.</li>
+<li><strong>Total versus types.</strong> The filled total is VASP’s own total DOS. The type curves are projections inside the PAW spheres, so they add up to less than the total; the difference is the interstitial.</li>
+<li><strong>Non-collinear runs</strong> (<code>vasp_ncl</code>, spin–orbit coupling) have no spin up and down, but a total and the spin density along three axes. <strong>Total DOS</strong> shows the total. <strong>Spin along x, y, z</strong> shows that spin part of the projected DOS, positive and negative, relative to the run’s <code>SAXIS</code>. VASP writes no spin part for the cell’s total, so the black curve is then the <strong>Sum of atoms</strong>.</li>
+<li><strong><code>KPOINTS_OPT</code> (VASP 6).</strong> Such a run also writes a DOS from the band path’s k-points. CView passes over it and reads the DOS of the run’s own mesh.</li>
+</ul>
+<h2 id="quantum-espresso-specifics"><a class="header" href="#quantum-espresso-specifics">Quantum ESPRESSO specifics</a></h2>
+<ul>
+<li><strong><code>dos.x</code> and <code>projwfc.x</code> together.</strong> Opening a <code>dos.x</code> file (<code>&lt;prefix&gt;.dos</code>) also attaches matching <code>&lt;prefix&gt;.pdos_atm#…</code> files beside it when they share the same energy grid (allowing <code>projwfc.x</code>’s extra trailing grid point without interpolating). If their grids differ, CView shows the <code>dos.x</code> total and notes in the System Log that you can open <code>&lt;prefix&gt;.pdos_tot</code> directly to view the projected DOS.</li>
+<li><strong>Opening <code>projwfc.x</code> directly.</strong> <code>*.pdos_tot</code> and <code>*.pdos_atm#…</code> files do not contain E<sub>F</sub>. CView reads E<sub>F</sub> (or the highest occupied level for an insulator) and the electron count from the run’s XML (<code>&lt;prefix&gt;.xml</code> or <code>&lt;outdir&gt;/&lt;prefix&gt;.save/data-file-schema.xml</code>), else from the <code>&lt;prefix&gt;.dos</code> beside it, else from <code>pw.x</code> output (<code>nscf.out</code> preferred over <code>scf.out</code>). Without any of those, energies are shown unshifted with a warning in the System Log.</li>
+<li><strong>Multiple radial shells.</strong> Pseudopotentials with semicore states produce more than one wavefunction file per angular momentum on the same atom (for example 3s and 4s, or 3p and 4p). CView sums all radial shells of each (atom, l, m), matching <code>projwfc.x</code>’s own Löwdin charges and VASP’s DOSCAR.</li>
+<li><strong>Single orbitals.</strong> For non-SOC runs, CView maps Quantum ESPRESSO’s real spherical harmonic order (<code>ylmr2</code>: p<sub>z</sub>, p<sub>x</sub>, p<sub>y</sub>; d<sub>z²</sub>, d<sub>xz</sub>, d<sub>yz</sub>, d<sub>x²−y²</sub>, d<sub>xy</sub>; …) onto the standard orbital labels. For spin–orbit runs (<code>_j0.5</code>, <code>_j1.5</code>, …), the columns are m<sub>j</sub> eigenstates rather than real harmonics, so CView sums each l into <strong>s p d f</strong> and disables <strong>Single orbitals</strong>.</li>
+<li><strong>Species labels.</strong> Distinct QE species labels (such as <code>Fe1</code> and <code>Fe2</code> in an antiferromagnetic run) stay separate atom types while matching the main view’s elements for <strong>From Selection</strong>.</li>
+<li><strong>Electron counts.</strong> <code>dos.x</code> writes one spin-summed <code>Int dos(E)</code> column even for <code>nspin = 2</code>. For non-spin-polarized runs CView reports that running count directly; for <code>nspin = 2</code> it integrates the up and down channels and checks their sum against <code>Int dos(E_F)</code> and the run’s electron count. With tetrahedra and narrow semicore spikes, the grid integral can miss states that <code>Int dos(E)</code> counts; CView then marks the counts as in doubt and reports both numbers in the System Log.</li>
+</ul>
+<h2 id="electron-counts-and-moments"><a class="header" href="#electron-counts-and-moments">Electron counts and moments</a></h2>
+<p>On loading, the <strong>Structure Info</strong> tab reports the electrons below E<sub>F</sub> and the spin moment (up − down, μ<sub>B</sub>) for the whole cell or formula unit, and per atom of each type. The same numbers appear in one line under the plot.</p>
+<p>For VASP, the cell totals are the DOSCAR’s own running electron count (its integrated-DOS columns), read from the file. This matches <code>NELECT</code> and the magnetization in the OUTCAR. Per-type counts are not in the file, so CView integrates the projected DOS to get them. That integral can be badly wrong when the DOS has spikes too narrow for its energy grid, which is common with the tetrahedron method (<code>ISMEAR = -5</code>) and localized f states. CView checks the integral of the total DOS against VASP’s count. When they disagree, it still shows the per-type counts, marks them as in doubt, and explains why in the System Log.</p>
+<p>CView also compares the count with <code>NELECT</code> (from the OUTCAR beside a DOSCAR, or from the <code>vasprun.xml</code> itself). When they disagree (too few k-points, for example), CView logs a warning and marks the counts as in doubt; the plot is drawn as usual.</p>
+<p><strong>DOSCAR of a relaxation.</strong> In a run with <code>NSW</code> above 1, VASP writes the last step’s total DOS and electron count to the DOSCAR divided by <code>NSW</code>, however many steps it took, but leaves the projected DOS whole. With <code>NSW = 99</code> the total is 99 times too small and lies under its own parts. CView multiplies the total back. It takes <code>NSW</code> from the <code>OUTCAR</code>, <code>vasprun.xml</code> or <code>INCAR</code> beside the DOSCAR, and does this only when the electron count confirms it. The line under the plot, the System Log and the exported files say so. With none of those files beside it, the total is drawn as written and the System Log warns that the parts exceed it. A <code>vasprun.xml</code> does not have this problem.</p>
+<p>For SPR-KKR, all counts are integrals over the file’s energy window only. Semicore states below the window are not counted, so the electron counts are valence counts in that window. The <code>.dos</code> file holds atom types and s, p, d, f sums only, so single orbitals and atoms cannot be shown. The moments should match the spin moments in SPR-KKR’s output, up to sign. SPR-KKR may print the moment with the opposite sign, depending on its spin quantisation axis.</p>
+<h2 id="plot-style"><a class="header" href="#plot-style">Plot style</a></h2>
+<p>The plot follows a <strong>matplotlib style</strong>. CView reads <code>.mplstyle</code> files, matplotlib’s own format, and draws with what they set:</p>
+<ul>
+<li>figure size (<code>figure.figsize</code>)</li>
+<li>fonts and font sizes</li>
+<li>line widths</li>
+<li>tick direction, length and minor ticks</li>
+<li>spines and grid</li>
+<li>legend frame and placement (<code>legend.loc</code>, including <code>best</code>)</li>
+<li>colour cycle (<code>axes.prop_cycle</code>)</li>
+</ul>
+<p>Anything a style leaves out keeps matplotlib’s default, so with no style the figure looks like plain matplotlib. CView never picks a figure size of its own.</p>
+<p>Choose the style with <strong>Style</strong> in the window’s toolbar, or in <strong>Preferences → Export / Plot → Plot Style</strong>. Name it the way <code>plt.style.use</code> does:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Style</th><th style="text-align: left">What it is</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><code>default</code></td><td style="text-align: left">matplotlib’s defaults (6.4 × 4.8 in, DejaVu Sans 10 pt, tab10 colours)</td></tr>
+<tr><td style="text-align: left"><code>seaborn-v0_8</code></td><td style="text-align: left">the seaborn look bundled with matplotlib (grey background, white grid)</td></tr>
+<tr><td style="text-align: left"><code>science</code></td><td style="text-align: left">SciencePlots’ general paper style (3.5 × 2.625 in, serif, inward ticks on all sides, minor ticks)</td></tr>
+<tr><td style="text-align: left"><code>science, nature</code></td><td style="text-align: left">SciencePlots’ Nature layer on top of <code>science</code> (3.3 × 2.5 in, sans-serif 7 pt)</td></tr>
+<tr><td style="text-align: left"><em>your style</em></td><td style="text-align: left">any <code>.mplstyle</code> in your matplotlib stylelib (<code>~/.config/matplotlib/stylelib</code>, or <code>$MPLCONFIGDIR/stylelib</code>), listed by name</td></tr>
+<tr><td style="text-align: left">a path</td><td style="text-align: left">any <code>.mplstyle</code> file, chosen with <strong>File…</strong> in Preferences</td></tr>
+</tbody>
+</table>
+</div>
+<p>Separate several styles with commas to apply them in order, as matplotlib does (<code>mavens, mavens-1col</code>). A name CView cannot find is reported in the System Log and skipped.</p>
+<p>Notes:</p>
+<ul>
+<li>SciencePlots’ <code>science</code> style is not the <em>Science</em> journal’s. <em>Nature</em>‘s own figure guide asks for sans-serif text of 5–7 pt, 89 mm (single column) or 183 mm (double column) wide, editable text with embedded fonts, and a colour-blind-safe palette without red/green pairs. <code>science, nature</code> gives the size and fonts, but its colour cycle is SciencePlots’ (it includes green and red). For a palette Nature recommends, use a style of your own with that <code>axes.prop_cycle</code>.</li>
+<li>LaTeX is not run (<code>text.usetex</code> is ignored), so <code>science</code> text uses the style’s serif font rather than Computer Modern.</li>
+<li><code>savefig.bbox: tight</code> crops matplotlib’s saved figure to its contents. CView keeps the <code>figure.figsize</code> size and fits the axes to the labels inside it, as <code>figure.constrained_layout.use</code> does.</li>
+<li>Fonts: matplotlib ships its own copies of DejaVu Sans and DejaVu Serif, so it always has them; CView uses the fonts installed on your system. When a style’s font is missing (DejaVu Serif for <code>science</code> is often not installed, and DejaVu is rarely installed on Windows or macOS), CView uses the next font in the style’s list and says so in the System Log. Text widths then differ slightly from matplotlib’s; install the font to match exactly.</li>
+<li>The canvas shows the figure at its real proportions, scaled to fit the window, so the screen shows what Save Figure writes.</li>
+</ul>
+<h2 id="saving"><a class="header" href="#saving">Saving</a></h2>
+<ul>
+<li>
+<p><strong>Save Figure…</strong> writes PDF, SVG or PNG (chosen by the extension) at the style’s <code>figure.figsize</code>. PNG is written at <code>savefig.dpi</code> (or <code>figure.dpi</code> when that says <code>figure</code>), and the dpi is recorded in the file. PDF keeps text as text with the fonts embedded, as journals ask.</p>
+</li>
+<li>
+<p><strong>Matplotlib Script…</strong> writes a Python script and, beside it, a CSV of the plotted data. Running it (<code>python3 GaMnNi2_dos.py</code>) draws the same figure with matplotlib itself:</p>
+<ul>
+<li>the same style, by <code>plt.style.use(...)</code></li>
+<li>no figure size of its own (the style’s <code>figure.figsize</code> decides)</li>
+<li>CView’s energy and DOS limits</li>
+<li>the legend where CView put it</li>
+</ul>
+<p>It saves a PDF beside itself. Use it to get a figure you can edit further in matplotlib. It needs matplotlib 3.8 or later, plus <code>SciencePlots</code> for the <code>science</code> and <code>nature</code> styles. It sets <code>text.usetex = False</code> to match CView; delete that line to typeset with LaTeX.</p>
+</li>
+<li>
+<p><strong>Export Data…</strong> writes the plotted curves as CSV over the file’s whole energy range: energy, then each curve, with spin up and spin down as separate positive columns, in file order, when spin is split.</p>
+</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="band-structure"><a class="header" href="#band-structure">Band Structure</a></h1>
+<p><strong>Post-process → Band Structure…</strong> plots the electronic bands of a VASP or Quantum ESPRESSO band-structure run, as plain bands or as <strong>fat bands</strong> (each band’s weight on an atom type, or on atoms you choose, and orbital). For VASP spin–orbit runs it can colour the bands by spin direction. It reads VASP <code>vasprun.xml</code>, <code>EIGENVAL</code>, <code>PROCAR</code>, and Quantum ESPRESSO <code>data-file-schema.xml</code> / <code>&lt;prefix&gt;.xml</code> and <code>bands.x</code> output (<code>filband</code>).</p>
+<h2 id="opening-a-file-1"><a class="header" href="#opening-a-file-1">Opening a file</a></h2>
+<ul>
+<li>From the menu, CView reads the <code>vasprun.xml</code> of the current tab, if the tab is one. Otherwise it reads the newest <code>*vasprun*.xml</code>, <code>EIGENVAL</code>, <code>PROCAR</code>, Quantum ESPRESSO bands XML (<code>&lt;prefix&gt;.xml</code> / <code>&lt;outdir&gt;/&lt;prefix&gt;.save/data-file-schema.xml</code>), or <code>bands.x</code> output in the folder of the tab’s file.</li>
+<li><strong>Open…</strong> reads any of these. <strong>File → Open</strong> on <code>EIGENVAL</code>, <code>PROCAR</code>, a <code>bands.x</code> file (<code>&amp;plot nbnd= …, nks= … /</code>), or a QE <code>calculation = 'bands'</code> XML also opens this window.</li>
+<li>The run must be a band run: a line-mode <code>KPOINTS</code> (or the zero-weight path of a hybrid-functional run). A run on an ordinary k-mesh has no path to plot, and the window says so.</li>
+</ul>
+<p>To make one from a finished run, copy its <code>POSCAR</code> (the <code>CONTCAR</code> after a relaxation), <code>POTCAR</code>, <code>INCAR</code> and <code>CHGCAR</code> into a new folder beside it, for example <code>bands/</code>. There, set <code>ICHARG = 11</code> and <code>NSW = 0</code> in the <code>INCAR</code>, use <code>ISMEAR = 0</code> or <code>1</code> instead of the tetrahedron method, keep <code>LORBIT = 11</code> for fat bands, and write the path in <code>KPOINTS</code>:</p>
+<pre><code class="language-text">bcc path
+50
+Line-mode
+reciprocal
+0.0  0.0 0.0   \Gamma
+0.5 -0.5 0.5   H
+
+0.5 -0.5 0.5   H
+0.0  0.0 0.5   N
+</code></pre>
+<p>Corners may be listed once or twice, and an explicit list of k-points works as well as line mode: without line mode, CView takes a corner wherever the step between k-points changes.</p>
+<p>CView reads a <code>vasprun.xml</code> as a stream. Plain bands come from the eigenvalues near the start of the file, so even a file of several hundred MB opens in a fraction of a second.</p>
+<h3 id="eigenval-and-procar"><a class="header" href="#eigenval-and-procar">EIGENVAL and PROCAR</a></h3>
+<p>Use these when the <code>vasprun.xml</code> is gone. Keep the run’s other files beside them, because neither file holds the cell, the elements or E<sub>F</sub>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">From</th><th style="text-align: left">CView takes</th><th style="text-align: left">Without it</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><code>CONTCAR</code> or <code>POSCAR</code></td><td style="text-align: left">cell and atom types</td><td style="text-align: left">distances are not in Å⁻¹ and atoms have no element</td></tr>
+<tr><td style="text-align: left"><code>DOSCAR</code>, or <code>OUTCAR</code></td><td style="text-align: left">E<sub>F</sub></td><td style="text-align: left">type it in <strong>E_F</strong></td></tr>
+<tr><td style="text-align: left"><code>KPOINTS</code></td><td style="text-align: left">the path and its point names</td><td style="text-align: left">see <em>Point names</em> below</td></tr>
+<tr><td style="text-align: left"><code>OUTCAR</code> or <code>INCAR</code></td><td style="text-align: left">whether the run is self-consistent, and non-collinear</td><td style="text-align: left"></td></tr>
+</tbody>
+</table>
+</div>
+<p>An <code>EIGENVAL</code> has energies only. <strong>Load Fat Bands</strong> then reads the <code>PROCAR</code> beside it, and refuses one whose energies differ (a file from another run). <code>PROCAR</code> rounds weights to 0.001; <code>vasprun.xml</code> has four digits.</p>
+<h3 id="kpoints_opt"><a class="header" href="#kpoints_opt">KPOINTS_OPT</a></h3>
+<p>A VASP 6 run with a <code>KPOINTS_OPT</code> file computes the bands along that path together with the self-consistent run. CView plots that path, with E<sub>F</sub> from the run’s own mesh. VASP 6.4.1 can write broken projections for it (not numbers, or far above 1). CView then refuses the fat bands and says why; the plain bands are sound.</p>
+<h3 id="quantum-espresso"><a class="header" href="#quantum-espresso">Quantum ESPRESSO</a></h3>
+<ul>
+<li><strong>XML (<code>&lt;prefix&gt;.xml</code> / <code>&lt;outdir&gt;/&lt;prefix&gt;.save/data-file-schema.xml</code>).</strong> A <code>pw.x</code> run with <code>calculation = 'bands'</code> and <code>K_POINTS {crystal_b}</code> (or <code>{tpiba_b}</code>) writes the cell, atoms, k-points, both spin channels and the SCF/NSCF E<sub>F</sub> in one XML file. An SCF/NSCF XML on a Monkhorst–Pack mesh is refused with a note on the canvas.</li>
+<li><strong><code>bands.x</code> output (<code>filband</code>).</strong> Files starting with <code>&amp;plot nbnd= …, nks= … /</code> are read directly. For spin-polarized runs where <code>bands.x</code> wrote separate files (<code>*_up.dat</code> and <code>*_dn.dat</code> / <code>*_down.dat</code>), opening either pairs the other automatically. Cell, atoms and E<sub>F</sub> are taken from the QE XML or <code>pw.x</code> / <code>dos.x</code> files beside it; without an XML, k-path distances are shown in units of 2π/alat.</li>
+<li><strong>Point names.</strong> CView reads corner labels from a <code>K_POINTS {crystal_b}</code> or <code>{tpiba_b}</code> block in a <code>*.in</code> / <code>*.pwi</code> / <code>*.qe</code> file beside the run (<code>0.0 0.5 0.0 12 ! X</code>), falling back to Setyawan–Curtarolo standard points.</li>
+<li><strong>Fat bands (<code>projwfc.x</code>).</strong> Run <code>projwfc.x</code> on the band run. <strong>Load Fat Bands</strong> reads <code>filproj</code> (<code>*.projwfc_up</code> + <code>*.projwfc_down</code> for <code>nspin = 2</code>, or the single <code>filproj</code> file for <code>nspin = 1</code> / non-collinear), or falls back to <code>&lt;outdir&gt;/&lt;prefix&gt;.save/atomic_proj.xml</code> together with the state table in <code>projwfc*.out</code>. Multiple radial shells (semicore + valence) are summed per (atom, l, m), QE’s real spherical harmonic order (<code>ylmr2</code>) is mapped onto the standard single-orbital labels, and spin–orbit (<code>lspinorb</code>) runs are summed per l.</li>
+</ul>
+<h2 id="the-plot-2"><a class="header" href="#the-plot-2">The plot</a></h2>
+<ul>
+<li><strong>Path.</strong> Energies are plotted against the distance along the k-path (Å⁻¹, with the 2π included). The path’s corner points are ticks along the x axis, each with a line down the axes. Where the path jumps from one point to another (for example <code>X|R</code>), the bands are broken and no distance is added.</li>
+<li><strong>Point names.</strong>
+<ul>
+<li>A line-mode <code>KPOINTS</code> beside the file names the points: <code>0.5 0.0 0.0 ! X</code>, or the name as a fourth column without the <code>!</code>.</li>
+<li>Without one, CView names them from the lattice’s standard points (Setyawan–Curtarolo, the convention of CView’s band-path tool), also when the run’s cell is in another setting. The symmetry used is the lattice’s, not the atoms’, so a supercell with a vacancy keeps its host’s path.</li>
+<li>A corner that is none of these points is left unnamed, and the System Log says why.</li>
+</ul>
+</li>
+<li><strong>Spins.</strong> A spin-polarized run opens with <strong>Side by side</strong>: two panels, spin up and spin down, sharing the energy axis (matplotlib’s <code>plt.subplots(1, 2, sharey=True)</code>; the figure keeps the style’s size). <strong>Overlaid</strong> draws both in one panel, spin up solid and spin down dashed. <strong>Spin up</strong> and <strong>Spin down</strong> draw one channel. With fat bands, the legend is on the spin-up panel.</li>
+<li><strong>E<sub>F</sub>.</strong> A non-self-consistent band run (<code>ICHARG = 11</code>) works E<sub>F</sub> out again from the k-points of its path, which is wrong for a metal (by 0.15 eV for bcc Fe). So CView looks for the self-consistent run it started from, and measures energies from that run’s E<sub>F</sub>:
+<ul>
+<li>It looks at the <code>*vasprun*.xml</code> files in the band run’s folder, the folder above, and that folder’s other subfolders, or at the <code>EIGENVAL</code> of a folder without one.</li>
+<li>A run counts only if it is self-consistent, has the same atoms, spins and cell, and has the same band energies (to 0.02 eV) at a k-point both runs share.</li>
+<li>The line under the plot and the System Log name the run used. <strong>SCF E_F</strong> and <strong>File E_F</strong> switch between the two values.</li>
+<li>If no such run is found, the file’s own E<sub>F</sub> is used and the System Log says so. Type the right value in <strong>E_F</strong>.</li>
+</ul>
+</li>
+<li><strong>Energy window.</strong> Set it with <strong>E − E_F from … to …</strong> (eV).</li>
+</ul>
+<h2 id="fat-bands"><a class="header" href="#fat-bands">Fat bands</a></h2>
+<p><strong>Load Fat Bands</strong> reads the orbital projections, which needs a run with <code>LORBIT</code> set. These projections are most of a <code>vasprun.xml</code> (about 500 MB for 47 atoms, 234 bands and 280 k-points). CView streams them on a worker and adds them up per atom type and orbital as it reads, so this takes a few seconds and very little memory.</p>
+<p>One switch then appears per atom type and orbital the run has weight in (Ti s, Ti p, Ti d, S s, S p, …), each with its colour. A switched-on choice is drawn as dots on the bands:</p>
+<ul>
+<li><strong>Weight.</strong> A dot’s weight is the band’s projection on that orbital, summed over all atoms of the type. It is below 1, since projections inside the atomic spheres miss the charge between them.</li>
+<li><strong>Size.</strong> A dot’s area is its weight × <strong>Dot size</strong>: matplotlib’s <code>s</code>, in pt², for a weight of 1. Weights below 0.01 are left out.</li>
+<li><strong>Colours.</strong> In fat-band mode the band lines take the text colour. Each choice keeps the same colour whichever others are switched on.</li>
+</ul>
+<p><strong>Single orbitals</strong> offers each orbital (p<sub>y</sub>, d<sub>xy</sub>, d<sub>z²</sub>, …) instead of s, p, d, f. It needs <code>LORBIT = 11</code>.</p>
+<p><strong>Atoms.</strong> Type atom numbers (<code>3, 5-8</code>, from 1 in the POSCAR’s order) and press Enter, or use <strong>From Selection</strong> to take the atoms selected in the main view. CView reads the projections again and offers the orbitals of those atoms, summed, beside the atom types’.</p>
+<p>CView adds a note in the System Log when a band’s weight is far above 1. A normalised state cannot have that: it is probably a <em>ghost state</em> of the POTCAR. Such a band is flat and can lie in the gap, so check it before quoting a gap.</p>
+<h3 id="spin-direction-spinorbit-runs"><a class="header" href="#spin-direction-spinorbit-runs">Spin direction (spin–orbit runs)</a></h3>
+<p>In a non-collinear run the menu beside <strong>Load Fat Bands</strong> offers <strong>Spin along x, y, z</strong>. Every band then gets dots coloured by its spin projection on that axis, summed over all atoms: red for positive, blue for negative, with a colour bar. The axes are relative to the run’s <code>SAXIS</code>. The scale is symmetric and never goes beyond ±1. The values are projections inside the atomic spheres, so a fully polarised band shows somewhat less than 1.</p>
+<p>As in matplotlib, the dots are drawn under the lines. With a style that has thick lines, small weights can hide under them; a thinner <code>lines.linewidth</code> in your style helps.</p>
+<h2 id="style-and-saving"><a class="header" href="#style-and-saving">Style and saving</a></h2>
+<p>The plot follows the same <a href="#plot-style">matplotlib style</a> as the DOS window, chosen with <strong>Style</strong> in the toolbar or in Preferences. The figure size is the style’s <code>figure.figsize</code>.</p>
+<ul>
+<li>
+<p><strong>Save Figure…</strong> writes PDF, SVG or PNG at the style’s size (PNG at <code>savefig.dpi</code>).</p>
+</li>
+<li>
+<p><strong>Export Data…</strong> writes every band at every k-point as CSV, for each spin: distance, the k-point (fractional), then E − E<sub>F</sub> of each band. The path’s corners are listed in the header.</p>
+</li>
+<li>
+<p><strong>Matplotlib Script…</strong> writes a Python script with its data beside it:</p>
+<ul>
+<li><code>name.csv</code>: the plotted bands, with NaN rows where the path jumps</li>
+<li><code>name.scatter.csv</code>: the fat-band dots, when shown</li>
+</ul>
+<p>Running it draws the same figure with matplotlib itself: the same style, no figure size of its own, the same ticks, limits and legend place.</p>
+</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="bloch-spectral-function"><a class="header" href="#bloch-spectral-function">Bloch Spectral Function</a></h1>
+<p><strong>Post-process → Bloch Spectral Function…</strong> plots the Bloch spectral function A(k, E) that SPR-KKR writes with <code>TASK BSF</code>. You can plot it along a k-path, as a band structure that shows the broadening of a disordered (CPA) alloy, or as a map over a plane of k at one energy, such as a Fermi-surface cut.</p>
+<h2 id="opening-a-file-2"><a class="header" href="#opening-a-file-2">Opening a file</a></h2>
+<ul>
+<li>From the menu, CView reads the newest SPR-KKR <code>*.bsf</code> in the folder of the current tab’s file.</li>
+<li><strong>Open…</strong>, File → Open and the command line also take a <code>.bsf</code>.</li>
+</ul>
+<p>SPR-KKR writes <code>&lt;dataset&gt;.bsf</code>. A relativistic run also writes one observable file beside it, with the same grid:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>File</th><th>TASK line (SPR-KKR 9.7)</th><th>Observable</th></tr>
+</thead>
+<tbody>
+<tr><td><code>&lt;dataset&gt;_spol.bsf</code></td><td><code>TASK BSF</code> (the default)</td><td>spin σ</td></tr>
+<tr><td><code>&lt;dataset&gt;_ORB.bsf</code></td><td><code>TASK BSF BSFORB</code></td><td>orbital moment l</td></tr>
+<tr><td><code>&lt;dataset&gt;_ETD.bsf</code></td><td><code>TASK BSF BSFETD</code></td><td>electric toroidal dipole G = l × σ</td></tr>
+<tr><td><code>&lt;dataset&gt;_ALF.bsf</code></td><td><code>TASK BSF BSFALF</code></td><td>current, Dirac α (j = cα)</td></tr>
+</tbody>
+</table>
+</div>
+<p>SPR-KKR 8.6 writes only <code>_spol.bsf</code>. Opening the main file or any of these reads them together.</p>
+<h2 id="running-spr-kkr"><a class="header" href="#running-spr-kkr">Running SPR-KKR</a></h2>
+<p>A Bloch spectral function needs a converged potential (<code>*.pot_new</code>). The following inputs are for <code>kkrgen</code>, which reads its input on stdin (<code>kkrgen &lt; FeCo_BSF.inp &gt; FeCo_BSF.out</code>).</p>
+<p>Along a path:</p>
+<pre><code class="language-text">CONTROL  DATASET     = FeCo
+         ADSI        = BSF
+         POTFIL      = FeCo.pot_new
+
+TAU      BZINT= POINTS  NKTAB= 250
+
+ENERGY   GRID={3}  NE={100}
+         ImE=0.002 Ry   EMIN=0.4 EMAX=1.0 Ry
+
+TASK     BSF
+         NK = 100    KPATH = 1
+</code></pre>
+<p><code>KPATH</code> picks one of SPR-KKR’s standard paths for the lattice; <code>NK</code> is the total number of k-points along it. Keep the <code>TAU</code> line: without it, SPR-KKR has no room for the path and stops with <code>IK &gt; NKTABMAX</code>. A small <code>ImE</code> gives sharp bands.</p>
+<p>On a plane of k, at one energy (here E<sub>F</sub>), centred on Γ at k<sub>z</sub> = 0.25 (2π/a):</p>
+<pre><code class="language-text">ENERGY   GRID={3}  NE={1}
+         ImE=0.002 Ry   EMIN=0.81631 EMAX=0.81631 Ry
+
+TASK     BSF
+         NK1 = 60    K1 = {0.5, -0.5, 0.25}
+         NK2 = 60    K2 = {-0.5, 0.5, 0.25}
+         KA = {-0.5, -0.5, 0.25}
+</code></pre>
+<p>KA is one corner of the plane and K1, K2 the corners next to it: SPR-KKR samples k = KA + s₁(K1 − KA) + s₂(K2 − KA) for s₁, s₂ from 0 to 1. KA is 0 when not given. If K2 − KA is not perpendicular to K1 − KA, SPR-KKR makes it so.</p>
+<p>For ordered FeCo (2 sites), the path above takes 4 s and the 60 × 60 plane a few seconds. The CPA alloy FeRh with 80 × 79 points takes under a minute.</p>
+<h2 id="the-plot-3"><a class="header" href="#the-plot-3">The plot</a></h2>
+<ul>
+<li><strong>Along a path</strong>:
+<ul>
+<li>A(k, E) is shown as a heatmap against E − E<sub>F</sub> in eV.</li>
+<li>The path’s corners from the file are ticks along the x axis, each with a line down the axes. A corner where the path jumps is named <code>X|M</code>. SPR-KKR’s own names are used (<code>GG</code> = Γ, …).</li>
+<li>E<sub>F</sub> is dashed at zero. The x axis is the distance along the path in 2π/a, as SPR-KKR writes it.</li>
+</ul>
+</li>
+<li><strong>On a plane</strong>:
+<ul>
+<li>The axes are the coordinates of k along the plane’s two edges, K1 − KA and K2 − KA, in 2π/a and drawn to equal scale. They are measured from Γ, so a plane centred on Γ runs from −0.5 to 0.5 with Γ at 0.</li>
+<li>The title gives the energy and, for a plane that does not pass through Γ, the point at the axes’ (0, 0), e.g. “through (0, 0, 0.25)”.</li>
+<li>SPR-KKR 9 writes KA in the <code>.bsf</code>. SPR-KKR 8.6 does not, but it prints KA in its output. CView looks beside the <code>.bsf</code> for that output: the file that names the <code>.bsf</code> and has the same K1. If no such output is there, KA is taken as 0 and a note says so. That is wrong if the input set KA, so keep the output beside the <code>.bsf</code>.</li>
+</ul>
+</li>
+</ul>
+<p>The values are drawn as SPR-KKR writes them, in its own (arbitrary) units. The colour scale is a view choice and changes no data. Values that a log scale cannot show (zero, or the small negative numbers a spin channel can have) are left blank, as matplotlib leaves them.</p>
+<h2 id="what-to-show"><a class="header" href="#what-to-show">What to show</a></h2>
+<ul>
+<li><strong>Total</strong>: the whole spectral function.</li>
+<li><strong>Spin up | down</strong>: spin up and spin down side by side, sharing the energy axis and one colour scale.</li>
+<li><strong>Spin up</strong>, <strong>Spin down</strong>: one channel. In the file, channel 2 is spin up and channel 1 spin down: in ferromagnetic FeCo, the filled majority d-bands are in channel 2.</li>
+<li><strong>σx, σy, σz</strong>: the spin polarisation from <code>*_spol.bsf</code>, on a diverging colour map centred on zero. Red is positive, blue negative. This shows majority and minority bands in one panel without them hiding each other.</li>
+<li><strong>lx (orbital)</strong>, <strong>Gx (toroidal)</strong>, <strong>αx (current)</strong>, and their y and z: the 9.7 observables, drawn in the same way.</li>
+<li><strong>Site</strong>: all sites summed, or one site. A CPA site is named by its types and concentrations, e.g. <code>Fe0.5Rh0.5</code>.</li>
+</ul>
+<p>A non-relativistic run (IREL = 1) has identical spin channels, so they are not offered.</p>
+<h2 id="colour-scale"><a class="header" href="#colour-scale">Colour scale</a></h2>
+<ul>
+<li><strong>Log scale</strong> (the default) spans <strong>Decades</strong> below the largest value shown. Spectral peaks are much higher than the background, so a log scale shows both.</li>
+<li><strong>Linear scale</strong> puts the top colour at <strong>Top at %</strong> of the largest value shown. A polarisation is always linear, from −top to +top.</li>
+<li><strong>Colours</strong>:
+<ul>
+<li><strong>Default</strong> is the style’s <code>image.cmap</code> for A(k, E) (matplotlib’s viridis unless the style sets one) and <code>RdBu_r</code> for a polarisation.</li>
+<li>Any of matplotlib’s maps can be picked instead, with <strong>Reversed</strong> for its <code>_r</code> form. The colours are matplotlib’s own tables.</li>
+</ul>
+</li>
+<li><strong>E − E_F from … to …</strong> sets the energy window. The colour scale follows the largest value inside it.</li>
+<li><strong>E_F (Ry)</strong> sets the energy zero; <strong>File E_F</strong> goes back to the file’s.</li>
+</ul>
+<h2 id="style-and-saving-1"><a class="header" href="#style-and-saving-1">Style and saving</a></h2>
+<p>The plot follows the same <a href="#plot-style">matplotlib style</a> as the DOS and band windows. The figure size is the style’s <code>figure.figsize</code>. The colour bar takes its room from the axes as <code>fig.colorbar</code> does: 15 % of the width, after a 5 % gap.</p>
+<ul>
+<li><strong>Save Figure…</strong> writes PDF, SVG or PNG. In PDF and SVG the map is an image at the style’s <code>savefig.dpi</code>, with the axes, text and colour bar as vectors. This is what matplotlib does with <code>rasterized=True</code>.</li>
+<li><strong>Export Data…</strong> writes every channel at every grid point as CSV, summed over sites and per site: the k (or k₁, k₂) coordinate, then E − E<sub>F</sub> in eV.</li>
+<li><strong>Matplotlib Script…</strong> writes a Python script and the map beside it (<code>name.map.csv</code>: x in the first row, y in the first column). It draws the same figure with <code>pcolormesh(…, shading="nearest")</code> and <code>fig.colorbar</code>, in the same style, with the same colour scale.</li>
+</ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="building-structures"><a class="header" href="#building-structures">Building Structures</a></h1>
 <p>CView provides several tools to manipulate and construct crystal structures. These operations are accessible via the <strong>Structure</strong> menu and enable you to prepare input geometries for <em>ab-initio</em> calculations.</p>
@@ -1865,7 +2306,7 @@ MAGMOM = 2*3.6 2*-3.6 4*0
 <li>Non-collinear moments get <code>LNONCOLLINEAR = .TRUE.</code> and three <code>MAGMOM</code> values per atom.</li>
 </ul>
 <p>When you <strong>save a POSCAR</strong> (File → Save As) from a structure with moments, CView also writes these tags into an <code>INCAR</code> in the same folder, but <strong>only if there is none</strong>. An existing INCAR is never touched; the tags go to Structure Info instead.</p>
-<h3 id="quantum-espresso"><a class="header" href="#quantum-espresso">Quantum Espresso</a></h3>
+<h3 id="quantum-espresso-1"><a class="header" href="#quantum-espresso-1">Quantum Espresso</a></h3>
 <p>Saving as <code>.in</code> writes the magnetization into the <code>&amp;SYSTEM</code> block. pw.x sets the starting magnetization <strong>per species</strong>, so CView splits each element into one species per distinct moment (<code>Fe1</code>, <code>Fe2</code>), with <code>nspin = 2</code> and a signed <code>starting_magnetization(i)</code>. Non-collinear moments get <code>noncolin = .true.</code> and <code>angle1</code>/<code>angle2</code>.</p>
 <p><code>starting_magnetization</code> is a fraction of the valence charge, not μB. CView scales the <strong>largest moment to 0.5</strong> and keeps the others in proportion; the file says so in a comment, so adjust the values for your pseudopotentials.</p>
 <p>pw.x allows at most <strong>10 species</strong>. A texture with more distinct moments (a skyrmion, a spiral) is grouped: each magnetic element gets a share of the 10 slots, its moments are clustered into that many groups, and each group starts from its mean moment. The file and the System Log say when this happened.</p>
@@ -1928,23 +2369,89 @@ shell spin density from the OUTCAR occupation matrices, drawn on their atoms.</l
 <li><input disabled="" type="checkbox" checked=""> <strong>Defect figures</strong> in the 3D charge density window: crop box, bonds,
 markers (cube, ring, dot) with labels placed clear of the atoms, atom
 highlights, and figures rendered from a scene file without the GUI.</li>
-<li><input disabled="" type="checkbox"> Build skyrmion lattices; m_z = 0 isosurface for thick films.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>LAMMPS molecular systems</strong>: elements, molecules and bonds from the
+data file, chains made whole across the box, lines and backbone-tube views
+coloured by molecule.</li>
 <li><input disabled="" type="checkbox"> Magnetic moment arrows in the 3D charge density window.</li>
 <li><input disabled="" type="checkbox"> <strong>Thermal ellipsoids</strong> from anisotropic displacement parameters in CIF.</li>
 <li><input disabled="" type="checkbox"> Overlay two structures in one view.</li>
 </ul>
+<h2 id="post-processing-dft-output"><a class="header" href="#post-processing-dft-output">Post-processing (DFT output)</a></h2>
+<ul>
+<li><input disabled="" type="checkbox" checked=""> <strong>Charge density</strong> from VASP CHGCAR: 2D slices, 3D isosurfaces,
+difference mode (Post-process → Charge Density).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>SPR-KKR density of states</strong> (<code>*.dos</code>): total, per atom type and
+per orbital, spin-resolved, with electron counts and spin moments to E_F
+(Post-process → Density of States).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Bloch spectral function</strong> from SPR-KKR (<code>*.bsf</code>, with <code>*_spol.bsf</code>),
+along the k-path and on a k-plane (constant-energy maps), as heatmaps
+with a colour bar in the plot layer (Post-process → Bloch Spectral
+Function).</li>
+<li><input disabled="" type="checkbox" checked=""> BSF from SPR-KKR 9.7: the observable files <code>_ORB</code>, <code>_ETD</code>, <code>_ALF</code>,
+and the plane’s origin KA (in the 9.7 file; for 8.6 from the output
+beside it).</li>
+<li><input disabled="" type="checkbox" checked=""> SPR-KKR DOS read from 8.6 and 9.7 output and from a CPA alloy
+(FeRh 50:50). SPR-KKR 7.7 to 9.7 write only <code>DOS-FMT: OLD-SPRKKR</code>.</li>
+<li><input disabled="" type="checkbox" checked=""> DOSCAR of a relaxation: the total VASP divides by NSW is restored
+(checked against <code>vasprun.xml</code> on 44 runs).</li>
+<li><input disabled="" type="checkbox" checked=""> Band runs: E_F from the self-consistent run beside them; checked
+against EIGENVAL and PROCAR for HfS₂ and bcc Fe.</li>
+<li><input disabled="" type="checkbox" checked=""> Bands from <code>KPOINTS_OPT</code> (VASP 6); checked on a VASP 6.4.1 file only.</li>
+<li><input disabled="" type="checkbox" checked=""> Spin direction in spin–orbit (non-collinear) runs: spin x, y, z of the
+DOS, and bands coloured by it; checked on a WS₂ monolayer.</li>
+<li><input disabled="" type="checkbox"> E_F for a band run from a self-consistent run that left only an OUTCAR
+(a vasprun.xml or EIGENVAL is needed now).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>VASP density of states</strong> (DOSCAR): total, per species group and
+per orbital; totals and moments from VASP’s running count.</li>
+<li><input disabled="" type="checkbox" checked=""> VASP DOS from <code>vasprun.xml</code> (streamed, stops at <code>&lt;/dos&gt;</code>).</li>
+<li><input disabled="" type="checkbox" checked=""> Plots in a <strong>matplotlib style</strong> (<code>.mplstyle</code>: matplotlib defaults,
+seaborn, SciencePlots science/nature, the user’s stylelib).</li>
+<li><input disabled="" type="checkbox" checked=""> One plot layer for all line plots (<code>rendering/plot.rs</code>), with
+<strong>Matplotlib Script</strong> export (the same figure as a matplotlib script + CSV).</li>
+<li><input disabled="" type="checkbox" checked=""> XRD pattern on the plot layer; the <code>plotters</code> crate is gone.</li>
+<li><input disabled="" type="checkbox"> The same styles for the Charge Density 2D slice plots (the plot
+layer’s heatmap and colour bar, as the spectral function uses).</li>
+<li><input disabled="" type="checkbox"> Ship matplotlib’s DejaVu Sans/Serif with CView so styles render with
+the same fonts on every system.</li>
+<li><input disabled="" type="checkbox" checked=""> DOS and fat bands of chosen atoms (near a defect, say) and of single
+orbitals (VASP). SPR-KKR’s <code>.dos</code> has only types and s, p, d, f.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Band structure</strong> from VASP <code>vasprun.xml</code>: streamed, path corners
+named from a line-mode KPOINTS or the lattice’s standard points, spin up
+and down, fat bands per atom type and orbital.</li>
+<li><input disabled="" type="checkbox" checked=""> Bands from <code>EIGENVAL</code>/<code>PROCAR</code> (runs without a vasprun.xml).</li>
+<li><input disabled="" type="checkbox" checked=""> Corner names for cells that are not in the standard setting.</li>
+<li><input disabled="" type="checkbox"> Bands and DOS side by side in one figure.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Quantum Espresso DOS and PDOS</strong> (<code>dos.x</code> <code>*.dos</code>, <code>projwfc.x</code>
+<code>*.pdos_tot</code> / <code>*.pdos_atm#…</code>, <code>E_F</code> and <code>nelec</code> from XML / <code>nscf.out</code>,
+single orbitals mapped from QE <code>ylmr2</code> order, SOC <code>j</code>-shells summed per l;
+checked on B2 FeCo with QE 7.5/7.6).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Quantum Espresso bands and fat bands</strong> (<code>pw.x</code> bands XML, <code>bands.x</code>
+<code>filband</code> with automatic spin-up/down pairing, corner names from
+<code>K_POINTS {crystal_b}</code> / <code>{tpiba_b}</code>, fat bands from <code>projwfc.x</code>
+<code>filproj</code> or <code>atomic_proj.xml</code> + <code>projwfc.out</code>; checked on B2 FeCo with
+QE 7.5).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Volumetric data from XSF, Gaussian Cube, and QE <code>pp.x</code> <code>filplot</code></strong>
+in the existing Charge Density window (2D slices, 3D isosurfaces,
+difference mode, enclosed charge; checked on QE 7.5 <code>pp.x</code> total and spin
+density for B2 FeCo).</li>
+<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
+<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
+</ul>
 <h2 id="file-formats"><a class="header" href="#file-formats">File formats</a></h2>
 <ul>
-<li><input disabled="" type="checkbox"> Volumetric data from <strong>XSF/AXSF</strong> and <strong>Gaussian cube</strong>, in the existing
-Charge Density window.</li>
+<li><input disabled="" type="checkbox" checked=""> CIF reader rewritten: files with several structures, space-group
+symbols without operations, rhombohedral axes, wrapped rows and rounded
+coordinates.</li>
+<li><input disabled="" type="checkbox" checked=""> Damaged files give an error instead of a crash, in every reader.</li>
 <li><input disabled="" type="checkbox"> Structures from WIEN2k, CASTEP, FHI-aims and ABINIT.</li>
 </ul>
 <h2 id="analysis"><a class="header" href="#analysis">Analysis</a></h2>
 <ul>
+<li><input disabled="" type="checkbox" checked=""> Symmetry tolerance set in the Symmetry tab (0.01 Å by default).</li>
+<li><input disabled="" type="checkbox" checked=""> Band-path k-points written for the cell shown, or for CView’s own
+primitive cell; orthorhombic axes in any order, unreduced monoclinic cells.</li>
 <li><input disabled="" type="checkbox"> Measurements on five or more selected atoms (centroid, plane fit) and
 explicit Distance / Angle / Dihedral buttons.</li>
-<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
-<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
 </ul>
 <h2 id="automation"><a class="header" href="#automation">Automation</a></h2>
 <ul>

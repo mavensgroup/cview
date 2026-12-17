@@ -56,10 +56,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-83de9800.js";
+            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-f492e3cf.js"></script>
+        <script src="../toc-86b7d578.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -216,6 +216,17 @@
 <li><strong>Linear Path</strong>: A sequence of k-points (e.g., $\Gamma \rightarrow X \rightarrow W \rightarrow K \rightarrow \Gamma$) for band structure plotting.</li>
 <li><strong>Wireframe</strong>: A list of Cartesian line segments representing the edges of the first Brillouin Zone, used for 3D visualization in the UI.</li>
 </ol>
+<h3 id="which-cell-the-k-points-belong-to"><a class="header" href="#which-cell-the-k-points-belong-to">Which cell the k-points belong to</a></h3>
+<p>Fractional k-points only mean something together with a cell: the same numbers used with another cell are other points. CView writes the exported <code>KPOINTS</code> for a cell you can save:</p>
+<ul>
+<li>If the structure shown is already primitive, the points are for <strong>that cell, as it is</strong>.</li>
+<li>If not, they are for the primitive cell from <code>Structure → Toggle Primitive/Conventional</code>. Switch to it, save it as the <code>POSCAR</code>, and use the two together. The Band Path tab reminds you of this.</li>
+</ul>
+<p>The first line of the exported file says which of the two it is.</p>
+<p>The points themselves are the Setyawan–Curtarolo ones. Their tables assume a certain choice of axes: sorted lengths for orthorhombic cells, and a reduced cell for C-centred monoclinic ones. CView makes that choice internally and then converts the points to your cell, so any setting of the axes gives the same path.</p>
+<blockquote>
+<p><strong>Check older exports.</strong> Up to version 1.3.7, <code>KPOINTS</code> files for monoclinic and base-centred orthorhombic crystals could be in the axes of a different primitive cell than the one CView gave, and some points of face-centred orthorhombic and C-centred monoclinic crystals were in the wrong place. For body-centred orthorhombic crystals the names X/Y and R/S could be swapped. Export these again before you rely on them.</p>
+</blockquote>
 <h3 id="coordinate-systems"><a class="header" href="#coordinate-systems">Coordinate Systems</a></h3>
 <p>The internal logic handles the matrix multiplication to convert between:</p>
 <ul>
