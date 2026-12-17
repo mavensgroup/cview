@@ -68,6 +68,10 @@ pub fn setup(
         if let Some(st) = st_weak_t.upgrade() {
             if let Some(nb) = nb_weak_t.upgrade() {
                 if let Some(da) = crate::ui::get_active_drawing_area(&nb) {
+                    if let Some(why) = st.borrow().active_tab().not_a_crystal() {
+                        console::log_warn(&format!("Primitive/Conventional cell: {why} There is no crystal cell to convert."));
+                        return;
+                    }
                     let target_type = {
                         let mut state_mut = st.borrow_mut();
                         state_mut.config.load_conventional = !state_mut.config.load_conventional;

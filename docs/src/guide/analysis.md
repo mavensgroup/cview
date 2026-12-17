@@ -11,6 +11,10 @@ The analysis suite is accessible via the **Analysis** menu in the main applicati
 3.  **Band Path** (`Analysis → Band Path...`): Reciprocal space path generation for band structures.
 4.  **Void Analysis** (`Analysis → Void Analysis...`): Porosity and intercalation site analysis.
 
+### Not for meshes and molecular systems
+
+Symmetry, Band Path and Void Analysis are for crystals. For an **OVF magnetization mesh** and a **LAMMPS molecular system** (one with bonds, or with several molecules), their pages say so instead of computing; for an OVF mesh the XRD page does too. A LAMMPS crystal, with no bonds, is treated as a crystal. **Structure → Toggle Primitive/Conventional** and **Structure → Space Group & Sites** refuse such systems with a message in the System Log.
+
 **Charge Density** reads a DFT output file rather than working from the structure, so it is under **Post-process → Charge Density…**; see [Post-processing](postprocess.md).
 
 **Slab generation** changes the structure, so it is not part of the read-only Analysis window. It has its own window under **Structure → Slab...**; see [Surface Slabs](slabs.md).

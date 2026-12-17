@@ -43,5 +43,11 @@ these again:
   space group. Lower it to see a distortion smaller than that.
 - macOS: the download is for Apple Silicon with macOS 15 or newer. 1.3.7 was the
   last version for Intel Macs.
+- Symmetry, band path, void analysis, cell conversion and Space Group & Sites
+  are off for OVF meshes and LAMMPS molecular systems, which are not crystals.
+  On an OVF mesh the symmetry search used to freeze CView.
 - Damaged or empty files give an error message instead of closing CView.
+- If CView closes unexpectedly, it saves what happened in `crash.log` and says
+  where at the next start. Please send that file with a bug report (see
+  Installation → Troubleshooting).
 
