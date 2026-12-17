@@ -1,4 +1,5 @@
 pub mod console;
+pub mod crash;
 pub mod file_chooser;
 pub mod geometry;
 pub mod linalg;

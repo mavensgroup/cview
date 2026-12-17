@@ -32,6 +32,7 @@ use utils::console;
 /// Launch the CView GTK application. This is the entire body of the
 /// `cview` binary; it is exposed here so the crate root stays a library.
 pub fn run() {
+    utils::crash::install();
     utils::file_chooser::init_launch_dir();
     // A debugging snapshot run (CVIEW_PLAYER_SNAPSHOT, CVIEW_CD_FIGURE, CVIEW_BANDS_SNAPSHOT, CVIEW_BSF_SNAPSHOT,
     // CVIEW_DOS_SNAPSHOT, CVIEW_ANALYSIS_SNAPSHOT) must be its own
@@ -58,6 +59,8 @@ pub fn run() {
     app.connect_open(|app, files, _hint| open_files(app, files));
 
     app.run();
+    // Reached only at a normal exit.
+    utils::crash::clear_pending();
 }
 
 thread_local! {
@@ -141,6 +144,7 @@ fn build_ui(app: &Application) -> menu::actions_file::OpenContext {
 
     // Initialize the centralized console system
     console::init(&info_view, &log_view);
+    utils::crash::report_last();
 
     console::log_info("CView started.");
 
