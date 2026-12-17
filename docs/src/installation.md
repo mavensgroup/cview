@@ -285,6 +285,19 @@ flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flat
 
 ---
 
+### CView closed unexpectedly
+
+When CView stops because of an error in its own code, it saves what happened in a file called `crash.log`, and at the next start the System Log says so. Please attach that file to your bug report. It holds the CView version, the error and where in the code it happened, and nothing from your files.
+
+| System | Where `crash.log` is |
+| :--- | :--- |
+| Windows | `%APPDATA%\example\cview\config\crash.log` (paste into the Explorer address bar) |
+| macOS | `~/Library/Application Support/com.example.cview/crash.log` |
+| Linux (Flatpak) | `~/.var/app/org.mavensgroup.cview/config/cview/crash.log` |
+| Linux (built from source) | `~/.config/cview/crash.log` |
+
+If there is no `crash.log`, the cause was outside CView's own code: a graphics driver, for example. On Windows, open **Event Viewer → Windows Logs → Application** and look for an *Application Error* entry for `cview.exe` at that time; its *Faulting module name* and *Exception code* tell us where it happened.
+
 ## Still Having Issues?
 
 1. Check the [GitHub Issues](https://github.com/mavensgroup/cview/issues) page

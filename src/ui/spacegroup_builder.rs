@@ -105,6 +105,11 @@ pub fn show(parent: &ApplicationWindow, ctx: OpenContext, mode: Mode) {
         let st = state.borrow();
         let tab = st.tabs.get(st.active_tab_index);
         match (mode, tab.and_then(|t| t.structure.as_ref().map(|s| (t, s)))) {
+            (Mode::Edit, Some((tab, _))) if tab.not_a_crystal().is_some() => {
+                let why = tab.not_a_crystal().unwrap_or_default();
+                console::log_warn(&format!("Space Group & Sites: {why} It has no space group or Wyckoff sites to edit."));
+                return;
+            }
             (Mode::Edit, Some((tab, s))) => (
                 Mode::Edit,
                 Some(sgb::describe(s, st.config.symmetry_tolerance)),

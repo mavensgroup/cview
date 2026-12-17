@@ -194,7 +194,9 @@ pub fn setup_interactions(
 
     drawing_area.add_controller(drag);
 
-    // 3. SCROLL (ZOOM)
+    // 3. SCROLL (ZOOM). The sidebar slider covers 0.1 to 5; the wheel goes further.
+    const MIN_ZOOM: f64 = 0.02;
+    const MAX_ZOOM: f64 = 200.0;
     let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let s = state.clone();
     let da = drawing_area.clone();
@@ -202,11 +204,10 @@ pub fn setup_interactions(
     scroll.connect_scroll(move |_, _, dy| {
         let mut st = s.borrow_mut();
         let tab = st.active_tab_mut();
-        if dy > 0.0 {
-            tab.view.zoom *= 0.9;
-        } else {
-            tab.view.zoom *= 1.1;
-        }
+        // Bounded: past this nothing more can be seen, and coming back
+        // from 10^-19 took hundreds of steps.
+        let factor = if dy > 0.0 { 0.9 } else { 1.1 };
+        tab.view.zoom = (tab.view.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         handles_scroll.sync_from_view(&st.active_tab().view);
         da.queue_draw();
         glib::Propagation::Stop

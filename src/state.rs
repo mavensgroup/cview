@@ -371,6 +371,27 @@ impl TabState {
         (t.n_atoms() == n).then_some(t)
     }
 
+    /// Why the tools made for crystals (symmetry, band path, primitive and
+    /// conventional cells, Wyckoff sites, voids) do not apply to this tab, or
+    /// `None` when they do. An OVF mesh has cells of a magnetization grid,
+    /// not atoms; a molecular system from LAMMPS has molecules in a box and
+    /// no crystal order, and is large enough that a symmetry search would
+    /// run for minutes with the window frozen. A LAMMPS crystal (no bonds;
+    /// one molecule, or one per atom) is a crystal.
+    pub fn not_a_crystal(&self) -> Option<&'static str> {
+        let s = self.structure.as_ref()?;
+        if s.is_ovf_mesh() {
+            return Some("This is an OVF magnetization mesh: its sites are cells of a micromagnetic grid, not atoms of a crystal.");
+        }
+        let molecular = self
+            .topology()
+            .is_some_and(|t| t.has_bonds() || (t.n_molecules > 1 && (t.n_molecules as usize) < t.n_atoms()));
+        if molecular {
+            return Some("This is a molecular system (LAMMPS): molecules in a simulation box, not a crystal with a unit cell.");
+        }
+        None
+    }
+
     /// The topology's bonds, when it has any: they replace the bond rules.
     pub fn explicit_bonds(&self) -> Option<&[[u32; 2]]> {
         self.topology().filter(|t| t.has_bonds()).map(|t| t.bonds.as_slice())
@@ -858,6 +879,45 @@ impl Default for AppState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn crystal_tools_are_off_for_meshes_and_molecules_only() {
+        use crate::model::topology::Topology;
+        use crate::model::{Atom, Structure};
+        use std::sync::Arc;
+        let atom = |el: &str, x: f64| Atom {
+            element: el.into(),
+            position: [x, 0.0, 0.0],
+            original_index: 0,
+            oxidation: None,
+            occupancy: 1.0,
+            magmom: None,
+        };
+        let tab = |els: &[&str], topology: Option<Topology>| {
+            let mut t = TabState::new(&Config::default());
+            t.structure = Some(Structure {
+                lattice: [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+                atoms: els.iter().enumerate().map(|(i, e)| atom(e, i as f64)).collect(),
+                formula: String::new(),
+                is_periodic: true,
+            });
+            t.topology = topology.map(Arc::new);
+            t
+        };
+        let cell = crate::io::ovf::SITE_NAME;
+        assert!(tab(&[cell, cell, cell], None).not_a_crystal().is_some(), "OVF mesh");
+        assert!(tab(&["Na", "Cl"], None).not_a_crystal().is_none(), "a crystal");
+        let four = ["C", "H", "C", "H"];
+        let bonded = Topology::new(4, None, vec![[0, 1], [2, 3]]);
+        assert!(tab(&four, Some(bonded)).not_a_crystal().is_some(), "molecules with bonds");
+        let two_molecules = Topology::new(4, Some(vec![1, 1, 2, 2]), vec![]);
+        assert!(tab(&four, Some(two_molecules)).not_a_crystal().is_some(), "two molecules");
+        // LAMMPS crystals in `full` style: one molecule, or one per atom.
+        let one = Topology::new(4, Some(vec![1, 1, 1, 1]), vec![]);
+        assert!(tab(&four, Some(one)).not_a_crystal().is_none(), "one molecule");
+        let each = Topology::new(4, Some(vec![1, 2, 3, 4]), vec![]);
+        assert!(tab(&four, Some(each)).not_a_crystal().is_none(), "one per atom");
+    }
+
     use super::*;
     use crate::model::structure::Atom;
 
