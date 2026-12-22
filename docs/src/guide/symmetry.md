@@ -26,6 +26,10 @@ The tolerance is how far an atom may be from its symmetric place and still count
 
 The SPR-KKR potential writer keeps its own strict tolerance of 0.0001 Å.
 
+### Large cells
+
+The search runs in the background: the Symmetry and Band Path pages show *Searching…* and the window stays usable. Its time grows steeply with the number of atoms (a rock-salt supercell: 512 atoms 2 s, 1,000 atoms about 30 s, and the looser-tolerance check takes twice that again), and once started it cannot be stopped. So for more than 500 atoms the pages do not search on their own: press **Find Space Group** or **Find Band Path**. For a supercell it is much faster to find the symmetry of the cell it was made from.
+
 Up to version 1.3.7 the tolerance was fixed at 0.0001 Å.
 
 ## Outputs
