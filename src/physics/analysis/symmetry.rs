@@ -9,6 +9,7 @@
 use crate::model::elements::get_atomic_number;
 use crate::model::Structure;
 use crate::utils::linalg::{cart_to_frac, frac_to_cart, lattice_to_matrix3, mat3_det, matrix3_to_arr};
+use crate::utils::task::CancelToken;
 use moyo::base::{AngleTolerance, Cell, Lattice};
 use moyo::data::Setting;
 use moyo::MoyoDataset;
@@ -24,6 +25,13 @@ pub const DEFAULT_TOLERANCE: f64 = 1e-2;
 /// carries: the group another program will find in what CView writes.
 pub const STRICT_TOLERANCE: f64 = 1e-4;
 
+/// Atoms up to which the Analysis window searches as soon as it opens. moyo's
+/// time grows about as the fourth power of the atom count on a supercell
+/// (rock salt at 0.01 Å: 512 atoms 2 s, 1,000 atoms 28 s), and a search
+/// cannot be stopped once started, so a larger cell waits for the user to ask.
+pub const QUICK_SEARCH_ATOMS: usize = 500;
+
+#[derive(Clone, Debug)]
 pub struct SymmetryInfo {
     pub number: i32,
     pub symbol: String,
@@ -139,12 +147,29 @@ pub fn analyze(structure: &Structure, tolerance: f64) -> Result<SymmetryInfo, St
 /// failed there, which displacements close to the tolerance can cause), and
 /// what it has: a sign that small displacements hide the symmetry.
 pub fn looser_group(structure: &Structure, tolerance: f64, found: Option<&SymmetryInfo>) -> Option<(f64, SymmetryInfo)> {
+    looser_group_cancellable(structure, tolerance, found, &CancelToken::never()).flatten()
+}
+
+/// [`looser_group`] that gives up (`None`) between searches once `cancel` is
+/// tripped; `Some(None)` is a finished search that found nothing.
+pub fn looser_group_cancellable(
+    structure: &Structure,
+    tolerance: f64,
+    found: Option<&SymmetryInfo>,
+    cancel: &CancelToken,
+) -> Option<Option<(f64, SymmetryInfo)>> {
     let operations = found.map_or(0, |s| s.operations);
-    [1e-3, 1e-2, 5e-2, 1e-1]
-        .into_iter()
-        .filter(|t| *t > tolerance * 1.5)
-        .filter_map(|t| Some((t, analyze(structure, t).ok()?)))
-        .find(|(_, s)| s.operations > operations)
+    for t in [1e-3, 1e-2, 5e-2, 1e-1].into_iter().filter(|t| *t > tolerance * 1.5) {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        if let Ok(s) = analyze(structure, t) {
+            if s.operations > operations {
+                return Some(Some((t, s)));
+            }
+        }
+    }
+    Some(None)
 }
 
 /// Hermann-Mauguin symbol for a space-group number (1-230).
@@ -452,6 +477,37 @@ mod tests {
             info.number
         );
         assert_eq!(info.system, "Cubic");
+    }
+
+    /// The Analysis window's check for a looser group stops between searches
+    /// once cancelled, and says so apart from finding nothing.
+    #[test]
+    fn a_cancelled_looser_search_stops() {
+        let a = 5.64;
+        let lat = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]];
+        // Na off its place by 0.02 Å: P1-like at 1e-3 Å, Fm-3m at 0.05 Å.
+        let s = make_structure(
+            lat,
+            vec![
+                ("Na", [0.004, 0.0, 0.0]),
+                ("Na", [0.5, 0.5, 0.0]),
+                ("Na", [0.5, 0.0, 0.5]),
+                ("Na", [0.0, 0.5, 0.5]),
+                ("Cl", [0.5, 0.5, 0.5]),
+                ("Cl", [0.0, 0.0, 0.5]),
+                ("Cl", [0.0, 0.5, 0.0]),
+                ("Cl", [0.5, 0.0, 0.0]),
+            ],
+        );
+        let found = analyze(&s, 1e-3).ok();
+        assert!(found.as_ref().is_some_and(|f| f.number != 225));
+        let live = looser_group_cancellable(&s, 1e-3, found.as_ref(), &CancelToken::new());
+        assert_eq!(live.flatten().map(|(_, g)| g.number), Some(225));
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(looser_group_cancellable(&s, 1e-3, found.as_ref(), &cancelled).is_none());
+        // Past the loosest tolerance tried: finished, nothing found.
+        assert_eq!(looser_group_cancellable(&s, 0.2, found.as_ref(), &CancelToken::new()).map(|m| m.is_none()), Some(true));
     }
 
     /// Cubic BaTiO₃ (high-T phase), Pm-3m → space group 221.

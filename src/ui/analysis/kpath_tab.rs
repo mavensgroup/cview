@@ -1,12 +1,13 @@
 // src/ui/analysis/kpath_tab.rs
 
-use crate::physics::analysis::kpath;
+use crate::physics::analysis::{kpath, symmetry};
 use crate::state::AppState;
 use crate::ui::style::{card_body, group, surface};
+use crate::utils::task::{self, JobHandle};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, DrawingArea, EventControllerScroll, EventControllerScrollFlags, Frame, Grid, GestureDrag,
-    Label, Orientation, ScrolledWindow, TextView,
+    Align, Box, Button, DrawingArea, EventControllerScroll, EventControllerScrollFlags, Frame, Grid,
+    GestureDrag, Label, Orientation, ScrolledWindow, TextView,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,17 +21,91 @@ struct ViewerState {
     zoom: f64,
 }
 
+/// The Band Path page. The path needs a symmetry search, which takes
+/// minutes on a large cell, so it is found on a worker and the page filled in
+/// when it arrives; above `QUICK_SEARCH_ATOMS` atoms only when asked.
 pub fn build(state: Rc<RefCell<AppState>>) -> Box {
+    let holder = Box::new(Orientation::Vertical, 0);
+    holder.set_hexpand(true);
+    holder.set_vexpand(true);
+    let (structure, tolerance) = {
+        let st = state.borrow();
+        (st.active_tab().structure.clone(), st.config.symmetry_tolerance)
+    };
+    let Some(structure) = structure else {
+        holder.append(&page(Err("No structure loaded.".into())));
+        return holder;
+    };
+    let n = structure.atoms.len();
+
+    // The job lives as long as the page: dropping it cancels the delivery.
+    let job: Rc<RefCell<Option<JobHandle>>> = Rc::default();
+    let start = {
+        let (holder, job) = (holder.downgrade(), job.clone());
+        move || {
+            let Some(page_box) = holder.upgrade() else { return };
+            clear(&page_box);
+            page_box.append(&message("Finding the band path…"));
+            let s = structure.clone();
+            let holder = holder.clone();
+            *job.borrow_mut() = Some(task::spawn(
+                move |_| Some(kpath::calculate_kpath(&s, tolerance)),
+                move |result| {
+                    if let Some(page_box) = holder.upgrade() {
+                        clear(&page_box);
+                        page_box.append(&page(result));
+                    }
+                },
+            ));
+        }
+    };
+    holder.connect_destroy(move |_| drop(job.borrow_mut().take()));
+
+    if n > symmetry::QUICK_SEARCH_ATOMS {
+        let ask = Box::new(Orientation::Vertical, 12);
+        ask.set_valign(Align::Center);
+        ask.set_vexpand(true);
+        ask.append(&message(&format!(
+            "{n} atoms: on a cell this large the symmetry search behind the band path can take minutes, \
+             and once started it runs to the end."
+        )));
+        let button = Button::builder().label("Find Band Path").halign(Align::Center).build();
+        button.connect_clicked(move |_| start());
+        ask.append(&button);
+        holder.append(&ask);
+    } else {
+        start();
+    }
+    holder
+}
+
+fn clear(b: &Box) {
+    while let Some(child) = b.first_child() {
+        b.remove(&child);
+    }
+}
+
+fn message(text: &str) -> Label {
+    let label = Label::builder()
+        .label(text)
+        .wrap(true)
+        .justify(gtk4::Justification::Center)
+        .hexpand(true)
+        .vexpand(true)
+        .margin_start(40)
+        .margin_end(40)
+        .build();
+    label.add_css_class("dim-label");
+    label
+}
+
+/// The page for a path found, or for why there is none.
+fn page(result: Result<kpath::KPathResult, String>) -> Box {
     let root = Box::new(Orientation::Horizontal, 15);
     root.set_margin_top(15);
     root.set_margin_bottom(15);
     root.set_margin_start(15);
     root.set_margin_end(15);
-
-    let st = state.borrow();
-    let tolerance = st.config.symmetry_tolerance;
-    let structure = st.active_tab().structure.as_ref();
-    let result = structure.ok_or_else(|| "No structure loaded.".to_string()).and_then(|s| kpath::calculate_kpath(s, tolerance));
 
     let res = match result {
         Err(e) => {
