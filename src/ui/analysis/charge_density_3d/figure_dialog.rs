@@ -85,13 +85,13 @@ fn annotations(v: &View, s: &FigureSettings, window: [f64; 4], page: &Page) -> A
     }
     if s.key {
         let iso = figure::format_value(v.iso);
-        let (sym, unit) = (f.symbol(), f.unit());
+        let sym = f.symbol();
         if v.show_surfaces {
             if v.lobes != Lobes::Negative && v.lobes_now[0].is_some() {
-                a.key.push((v.color_pos.map(|c| c as f64), format!("{sym} = +{iso} {unit}")));
+                a.key.push((v.color_pos.map(|c| c as f64), f.with_unit(&format!("{sym} = +{iso}"))));
             }
             if v.lobes != Lobes::Positive && v.lobes_now[1].is_some() {
-                a.key.push((v.color_neg.map(|c| c as f64), format!("{sym} = −{iso} {unit}")));
+                a.key.push((v.color_neg.map(|c| c as f64), f.with_unit(&format!("{sym} = −{iso}"))));
             }
         }
         if v.glyphs.mode != GlyphMode::Off {
@@ -111,12 +111,14 @@ fn annotations(v: &View, s: &FigureSettings, window: [f64; 4], page: &Page) -> A
         let signed = f.signed();
         a.color_bar = Some(ColorBar {
             signed,
-            lo: if signed { 0.0 } else { f.abs_max() * 1e-4 },
+            lo: if signed { 0.0 } else { f.log_floor() },
             hi: if signed { v.iso } else { f.abs_max() },
-            label: match (signed, f.symbol()) {
-                (true, "m") => format!("m ({})", f.unit()),
-                (true, _) => format!("Δρ ({})", f.unit()),
-                (false, sym) => format!("{sym} ({}, log scale)", f.unit()),
+            label: match (signed, f.symbol(), f.unit()) {
+                (true, "ρ", unit) => format!("Δρ ({unit})"),
+                (true, sym, "") => sym.to_string(),
+                (true, sym, unit) => format!("{sym} ({unit})"),
+                (false, sym, "") => format!("{sym} (log scale)"),
+                (false, sym, unit) => format!("{sym} ({unit}, log scale)"),
             },
         });
     }

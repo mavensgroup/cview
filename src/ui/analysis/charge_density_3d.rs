@@ -24,6 +24,7 @@ mod figure_dialog;
 mod scene_file;
 
 use super::charge_density_tab::ChargeDensityState;
+use crate::io::chgcar::Quantity;
 use crate::io::ldau::{self, OnsiteMatrix};
 use crate::model::elements::{get_atom_cov, get_element_color, ColorScheme};
 use crate::physics::analysis::charge_density::{get_channel_data, DensityChannel};
@@ -73,12 +74,13 @@ pub(super) enum IsoMode {
     Fraction(f64),
 }
 
-/// The scalar field on screen, in e/Å³.
+/// The scalar field on screen: a density in e/Å³, a potential in eV, or ELF.
 pub(super) struct Field {
     pub(super) data: Arc<Vec<f32>>,
     pub(super) dims: [usize; 3],
     pub(super) lattice: [[f64; 3]; 3],
     pub(super) label: String,
+    pub(super) quantity: Quantity,
     /// The channel of the 2D page's state this field was built from.
     pub(super) channel: DensityChannel,
     pub(super) min: f32,
@@ -91,13 +93,23 @@ pub(super) struct Field {
 }
 
 impl Field {
-    /// Unit of the values: μB/Å³ for the magnetization, e/Å³ otherwise.
+    /// A density: its integral is a number of electrons (or μB). That of a
+    /// potential or ELF means nothing, so only volumes are given for those.
+    pub(super) fn is_density(&self) -> bool {
+        self.quantity == Quantity::Density
+    }
+    /// Unit of the values: μB/Å³ for the magnetization, e/Å³ for other
+    /// densities; empty for ELF.
     pub(super) fn unit(&self) -> &'static str {
-        if self.channel == DensityChannel::Magnetization {
+        if self.is_density() && self.channel == DensityChannel::Magnetization {
             "μB/Å³"
         } else {
-            "e/Å³"
+            self.quantity.unit()
         }
+    }
+    /// `value` with the unit after it, when there is one.
+    pub(super) fn with_unit(&self, value: &str) -> String {
+        format!("{value} {}", self.unit()).trim_end().to_string()
     }
     /// Unit of an integral of the values: μB or e.
     pub(super) fn integral_unit(&self) -> &'static str {
@@ -109,11 +121,17 @@ impl Field {
     }
     /// Symbol for the values in keys and labels.
     pub(super) fn symbol(&self) -> &'static str {
-        if self.channel == DensityChannel::Magnetization {
-            "m"
-        } else {
-            "ρ"
+        match (self.quantity, self.channel) {
+            (Quantity::Density, DensityChannel::Magnetization) => "m",
+            (Quantity::Potential, DensityChannel::Magnetization) => "ΔV",
+            (Quantity::Elf, DensityChannel::Magnetization) => "ΔELF",
+            (q, _) => q.symbol(),
         }
+    }
+    /// The lowest value a section's logarithmic colours tell apart.
+    pub(super) fn log_floor(&self) -> f64 {
+        // ELF is of the order of 1 where it matters; a density spans decades.
+        self.abs_max() * if self.quantity == Quantity::Elf { 0.1 } else { 1e-4 }
     }
     pub(super) fn abs_max(&self) -> f64 {
         (self.min.abs().max(self.max.abs()) as f64).max(1e-12)
@@ -124,9 +142,10 @@ impl Field {
     fn has_positive(&self) -> bool {
         (self.max as f64) > 0.02 * self.abs_max()
     }
-    /// A difference or spin density: both signs matter.
+    /// A difference or spin density: both signs matter. So does the sign of
+    /// a potential, though it may be negative throughout.
     pub(super) fn signed(&self) -> bool {
-        self.has_negative() && self.has_positive()
+        self.has_negative() && (self.has_positive() || self.quantity == Quantity::Potential)
     }
     pub(super) fn lattice_matrix(&self) -> Matrix3<f64> {
         lattice_matrix(&self.lattice)
@@ -183,14 +202,19 @@ fn build_field(st: &ChargeDensityState) -> Option<Field> {
     // Surfaces around the densest ~5% of the cell: a readable first view for
     // total, difference and spin densities alike.
     let default_iso = abs_percentile(&data, 0.95).max(1e-6);
-    let mut label = format!("{} density", st.channel.label());
+    let mut label = st.channel.title(c.quantity, c.spin_polarized);
     if st.difference_mode {
-        label = format!("Δρ = ρ(A) − ρ(B), {}", st.channel.label().to_lowercase());
+        let s = c.quantity.symbol();
+        label = match c.quantity {
+            Quantity::Density => format!("Δρ = ρ(A) − ρ(B), {}", st.channel.label().to_lowercase()),
+            _ => format!("Δ{s} = {s}(A) − {s}(B): {}", label.to_lowercase().replace("electron localization function", "ELF")),
+        };
     }
     let mut f = Field {
         dims: c.grid,
         lattice: c.lattice,
         label,
+        quantity: c.quantity,
         channel: st.channel,
         min,
         max,
@@ -835,6 +859,11 @@ pub(super) struct Ui {
     placeholder: glib::WeakRef<gtk4::Label>,
     iso_unit: glib::WeakRef<gtk4::Label>,
     orb_status: glib::WeakRef<gtk4::Label>,
+    /// "Set by": isovalue or enclosed charge, and the fraction enclosed.
+    iso_by: glib::WeakRef<gtk4::DropDown>,
+    percent: glib::WeakRef<gtk4::SpinButton>,
+    preset: glib::WeakRef<gtk4::DropDown>,
+    report: glib::WeakRef<gtk4::Button>,
 }
 
 /// Slider position (0..1, logarithmic) ↔ isovalue.
@@ -968,6 +997,9 @@ pub(super) fn set_crop(view: &Rc<RefCell<View>>, crop: CropState) {
 
 /// If the isovalue follows an enclosed-charge fraction, recompute it.
 pub(super) fn apply_iso_mode(v: &mut View) {
+    if v.field.as_ref().is_some_and(|f| !f.is_density()) {
+        v.iso_mode = IsoMode::Value; // there is no charge to enclose
+    }
     if let (IsoMode::Fraction(frac), Some(f)) = (v.iso_mode, v.field.as_ref()) {
         let sign = if v.lobes == Lobes::Negative { Sign::Negative } else { Sign::Positive };
         if let Some(iso) = iso_for_charge_fraction(&f.data, frac, sign) {
@@ -1274,7 +1306,7 @@ fn apply_section(backend: &mut GlBackend, v: &View) {
                 e1: to(e1),
                 e2: to(e2),
                 signed,
-                lo: if signed { 0.0 } else { (f.abs_max() * 1e-4) as f32 },
+                lo: if signed { 0.0 } else { f.log_floor() as f32 },
                 // Signed maps saturate at the isovalue, matching the surfaces.
                 hi: if signed { v.iso as f32 } else { f.abs_max() as f32 },
                 iso: v.iso as f32,
@@ -1323,13 +1355,13 @@ fn draw_hud(cr: &gtk4::cairo::Context, w: f64, h: f64, v: &View) {
         Lobes::Negative => "−",
     };
     cr.move_to(14.0, 42.0);
-    let _ = cr.show_text(&format!("isosurface {sign}{} {}{mode}", crate::rendering::figure::format_value(v.iso), f.unit()));
+    let _ = cr.show_text(&format!("isosurface {sign}{}{mode}", f.with_unit(&crate::rendering::figure::format_value(v.iso))));
     cr.move_to(14.0, 58.0);
     let status = if v.busy { "computing…".to_string() } else { v.stats.clone() };
-    let _ = cr.show_text(&format!("range {:.3} … {:.3} {}   {}", f.min, f.max, f.unit(), status));
+    let _ = cr.show_text(&format!("range {}   {status}", f.with_unit(&format!("{:.3} … {:.3}", f.min, f.max))));
 
     let mut y = 76.0;
-    for (slot, color, name) in [(0usize, v.color_pos, "ρ > +iso"), (1, v.color_neg, "ρ < −iso")] {
+    for (slot, color, name) in [(0usize, v.color_pos, "> +iso"), (1, v.color_neg, "< −iso")] {
         let Some(l) = &v.lobes_now[slot] else { continue };
         cr.set_source_rgb(color[0] as f64, color[1] as f64, color[2] as f64);
         cr.rectangle(14.0, y - 9.0, 12.0, 10.0);
@@ -1337,13 +1369,12 @@ fn draw_hud(cr: &gtk4::cairo::Context, w: f64, h: f64, v: &View) {
         cr.set_source_rgba(0.08, 0.08, 0.1, 0.7);
         cr.move_to(32.0, y);
         let e = l.enclosed;
-        let _ = cr.show_text(&format!(
-            "{name}: {:.3} {} in {:.2} Å³ ({:.1}% of the charge)",
-            e.electrons,
-            f.integral_unit(),
-            e.volume,
-            e.charge_fraction * 100.0
-        ));
+        let inside = if f.is_density() {
+            format!("{:.3} {} in {:.2} Å³ ({:.1}% of the charge)", e.electrons, f.integral_unit(), e.volume, e.charge_fraction * 100.0)
+        } else {
+            format!("{:.2} Å³ ({:.1}% of the cell)", e.volume, e.volume_fraction * 100.0)
+        };
+        let _ = cr.show_text(&format!("{} {name}: {inside}", f.symbol()));
         y += 16.0;
     }
 
@@ -1915,6 +1946,10 @@ pub fn build(state: Rc<RefCell<ChargeDensityState>>, scheme: ColorScheme) -> Par
         placeholder: placeholder.downgrade(),
         iso_unit: iso_unit.downgrade(),
         orb_status: orb_status.downgrade(),
+        iso_by: mode_dd.downgrade(),
+        percent: percent.downgrade(),
+        preset: preset.downgrade(),
+        report: report.downgrade(),
     };
     // Set while code moves controls itself, so handlers ignore it.
     let syncing = Rc::new(Cell::new(false));
@@ -2030,6 +2065,27 @@ pub fn build(state: Rc<RefCell<ChargeDensityState>>, scheme: ColorScheme) -> Par
             }
             if let (Some(l), Some(f)) = (ui.iso_unit.upgrade(), view.borrow().field.as_ref()) {
                 l.set_text(f.unit());
+            }
+            // Only a density encloses charge; the presets set such isovalues.
+            if let Some(f) = view.borrow().field.as_ref() {
+                let density = f.is_density();
+                syncing.set(true);
+                if let Some(w) = ui.iso_by.upgrade() {
+                    w.set_sensitive(density);
+                    if !density {
+                        w.set_selected(0);
+                    }
+                }
+                if let Some(w) = ui.percent.upgrade().filter(|_| !density) {
+                    w.set_sensitive(false);
+                }
+                if let Some(w) = ui.preset.upgrade() {
+                    w.set_sensitive(density);
+                }
+                if let Some(w) = ui.report.upgrade() {
+                    w.set_label(if density { "Report Enclosed Charge" } else { "Report Volumes" });
+                }
+                syncing.set(false);
             }
             // The OUTCAR beside a newly loaded CHGCAR, for orbital glyphs.
             let sibling = state.borrow().path_a.as_deref().and_then(ldau::sibling_outcar);
@@ -2655,7 +2711,7 @@ pub fn build(state: Rc<RefCell<ChargeDensityState>>, scheme: ColorScheme) -> Par
             let v = view.borrow();
             let Some(f) = v.field.as_ref() else { return };
             console::info_report(&enclosed_report(f, &v));
-            console::log_info("Charge density: enclosed charge written to Structure Info");
+            console::log_info("Charge density: isosurface report written to Structure Info");
         });
     }
     {
@@ -2871,15 +2927,24 @@ fn enclosed_report(f: &Field, v: &View) -> String {
     let mut out = format!("Isosurface report: {}\n", f.label);
     out += &format!("  Grid          : {} × {} × {}\n", f.dims[0], f.dims[1], f.dims[2]);
     out += &format!("  Cell volume   : {vol:.3} Å³\n");
-    if f.channel == DensityChannel::Magnetization {
+    if !f.is_density() {
+        out += &format!("  Cell average  : {}\n", f.with_unit(&format!("{:.4}", total / vol)));
+        out += &format!("  Range         : {}\n", f.with_unit(&format!("{:.4} … {:.4}", f.min, f.max)));
+    } else if f.channel == DensityChannel::Magnetization {
         out += &format!("  Net moment    : {total:.4} μB  (∫m dV over the cell)\n");
     } else {
         out += &format!("  Net charge    : {total:.4} e  (∫ρ dV over the cell)\n");
     }
-    out += &format!("  Isovalue      : {:.6} {}\n", v.iso, f.unit());
-    for (slot, name) in [(0usize, "ρ > +iso"), (1, "ρ < −iso")] {
+    out += &format!("  Isovalue      : {}\n", f.with_unit(&format!("{:.6}", v.iso)));
+    for (slot, name) in [(0usize, "> +iso"), (1, "< −iso")] {
         if let Some(l) = &v.lobes_now[slot] {
             let e = l.enclosed;
+            let name = format!("{} {name}", f.symbol());
+            if !f.is_density() {
+                let (volume, part) = (e.volume, e.volume_fraction * 100.0);
+                out += &format!("  {name:<13} : {volume:.3} Å³  ({part:.2}% of the cell), {} triangles\n", l.mesh.triangle_count());
+                continue;
+            }
             out += &format!(
                 "  {name:<13} : {:.4} {} in {:.3} Å³  ({:.2}% of the cell, {:.2}% of that sign's charge), {} triangles\n",
                 e.electrons,
@@ -2904,6 +2969,7 @@ mod tests {
             dims: [1, 1, 1],
             lattice: [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
             label: String::new(),
+            quantity: Quantity::Density,
             channel: DensityChannel::Total,
             min,
             max,
@@ -2912,6 +2978,20 @@ mod tests {
             histogram: vec![],
             hash: 0,
         }
+    }
+
+    #[test]
+    fn a_potential_and_elf_have_their_own_units_and_no_charge() {
+        let mut f = field(-60.0, -2.0);
+        assert!(!f.signed() && f.unit() == "e/Å³");
+        f.quantity = Quantity::Potential;
+        assert!(f.signed(), "a potential that is negative throughout keeps its sign");
+        assert_eq!((f.with_unit("-5"), f.symbol(), f.is_density()), ("-5 eV".into(), "V", false));
+        f.channel = DensityChannel::Magnetization;
+        assert_eq!((f.unit(), f.symbol()), ("eV", "ΔV"));
+        let mut f = field(0.0, 0.9);
+        f.quantity = Quantity::Elf;
+        assert_eq!((f.with_unit("0.5"), f.symbol(), f.signed()), ("0.5".into(), "ELF", false));
     }
 
     #[test]

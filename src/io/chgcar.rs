@@ -1,6 +1,12 @@
 // src/io/chgcar.rs
-// VASP CHGCAR file parser
+// VASP CHGCAR file parser, and LOCPOT and ELFCAR, which share its layout
 // Supports: non-spin-polarized, spin-polarized (two grids), charge density difference
+//
+// The three differ in what the numbers are. CHGCAR holds the density times
+// the cell volume, as total and magnetization. LOCPOT (eV) and ELFCAR (0 to
+// 1) hold the values themselves, as spin up and spin down (checked on VASP
+// 5.4.4 runs of bcc Fe: the mean of a LOCPOT's two grids is the OUTCAR's
+// XC(G=0)). Nothing in the file says which it is, so the name decides.
 // Parses atom positions and species for overlay on density slices
 
 use std::fs::File;
@@ -15,6 +21,58 @@ pub struct ChgcarAtom {
     pub frac_coords: [f64; 3],
 }
 
+/// What the values on a grid are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quantity {
+    /// Electrons (or μB) per volume, stored times the cell volume.
+    #[default]
+    Density,
+    /// Local potential, eV (LOCPOT).
+    Potential,
+    /// Electron localization function, 0 to 1 (ELFCAR).
+    Elf,
+}
+
+impl Quantity {
+    /// From the name of a file in CHGCAR's layout.
+    pub fn of_file(path: &str) -> Quantity {
+        let name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_uppercase();
+        if name.contains("LOCPOT") {
+            Quantity::Potential
+        } else if name.contains("ELFCAR") {
+            Quantity::Elf
+        } else {
+            Quantity::Density
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Quantity::Density => "density",
+            Quantity::Potential => "local potential",
+            Quantity::Elf => "electron localization function",
+        }
+    }
+
+    /// Symbol of the values.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Quantity::Density => "ρ",
+            Quantity::Potential => "V",
+            Quantity::Elf => "ELF",
+        }
+    }
+
+    /// Unit of the values as shown; empty for a pure number.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Quantity::Density => "e/Å³",
+            Quantity::Potential => "eV",
+            Quantity::Elf => "",
+        }
+    }
+}
+
 /// Volumetric charge density data parsed from a CHGCAR file.
 #[derive(Clone, Debug)]
 pub struct ChgcarData {
@@ -22,11 +80,14 @@ pub struct ChgcarData {
     pub lattice: [[f64; 3]; 3],
     /// Grid dimensions [nx, ny, nz]
     pub grid: [usize; 3],
+    pub quantity: Quantity,
     /// Total charge density (ρ_up + ρ_down), flat array in Fortran order (x fastest)
-    /// Raw VASP values (electrons, NOT divided by volume)
+    /// Raw VASP values (electrons, NOT divided by volume).
+    /// Of a potential or ELF: the values, averaged over the two spins.
     pub charge_total: Vec<f64>,
     /// Magnetization density (ρ_up - ρ_down), present only for spin-polarized calculations.
     /// Of a non-collinear run: its component along the spin axis (SAXIS).
+    /// Of a potential or ELF: spin up − spin down.
     pub charge_mag: Option<Vec<f64>>,
     /// Whether this is a spin-polarized calculation
     pub spin_polarized: bool,
@@ -42,14 +103,20 @@ impl ChgcarData {
         self.grid[0] * self.grid[1] * self.grid[2]
     }
 
+    /// Half of the total belongs to each spin; an average is each spin's.
+    fn spin_share(&self) -> f64 {
+        if self.quantity == Quantity::Density { 0.5 } else { 1.0 }
+    }
+
     /// Get spin-up density: (total + mag) / 2
     pub fn charge_up(&self) -> Option<Vec<f64>> {
         let mag = self.charge_mag.as_ref()?;
+        let share = self.spin_share();
         Some(
             self.charge_total
                 .iter()
                 .zip(mag.iter())
-                .map(|(t, m)| (t + m) * 0.5)
+                .map(|(t, m)| t * share + m * 0.5)
                 .collect(),
         )
     }
@@ -57,11 +124,12 @@ impl ChgcarData {
     /// Get spin-down density: (total - mag) / 2
     pub fn charge_down(&self) -> Option<Vec<f64>> {
         let mag = self.charge_mag.as_ref()?;
+        let share = self.spin_share();
         Some(
             self.charge_total
                 .iter()
                 .zip(mag.iter())
-                .map(|(t, m)| (t - m) * 0.5)
+                .map(|(t, m)| t * share - m * 0.5)
                 .collect(),
         )
     }
@@ -82,25 +150,23 @@ impl ChgcarData {
             .abs()
     }
 
-    /// Return density values normalized to e/ų for the total channel.
-    /// VASP stores charge × volume; dividing gives physical density.
-    pub fn normalized_total(&self) -> Vec<f64> {
+    /// What stored values are divided by to be physical: the cell volume for
+    /// a density (VASP stores charge × volume), 1 for anything else.
+    pub fn value_scale(&self) -> f64 {
         let vol = self.cell_volume();
-        if vol.abs() < 1e-30 {
-            return self.charge_total.clone();
-        }
-        self.charge_total.iter().map(|&v| v / vol).collect()
+        if self.quantity == Quantity::Density && vol.abs() > 1e-30 { vol } else { 1.0 }
+    }
+
+    /// Return density values normalized to e/ų for the total channel.
+    pub fn normalized_total(&self) -> Vec<f64> {
+        let scale = self.value_scale();
+        self.charge_total.iter().map(|&v| v / scale).collect()
     }
 
     /// Return density values normalized to e/ų for the magnetization channel.
     pub fn normalized_mag(&self) -> Option<Vec<f64>> {
-        let vol = self.cell_volume();
-        if vol.abs() < 1e-30 {
-            return self.charge_mag.clone();
-        }
-        self.charge_mag
-            .as_ref()
-            .map(|m| m.iter().map(|&v| v / vol).collect())
+        let scale = self.value_scale();
+        self.charge_mag.as_ref().map(|m| m.iter().map(|&v| v / scale).collect())
     }
 }
 
@@ -226,7 +292,8 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     let n_points = super::checked_size(&grid)?;
 
     // ---- Read charge density values ----
-    let charge_total = read_density_values(&mut lines, n_points)?;
+    let mut charge_total = read_density_values(&mut lines, n_points)?;
+    let quantity = Quantity::of_file(path);
 
     // ---- Check for magnetization grids ----
     let mut more = Vec::new();
@@ -234,27 +301,38 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
         let Some(g) = try_read_next_grid(&mut lines, grid, n_points) else { break };
         more.push(g);
     }
-    // Collinear: ρ↑ − ρ↓. Non-collinear: m_x, m_y, m_z in the frame of
-    // SAXIS, of which m_z is the one that ρ↑ − ρ↓ stands for.
-    let charge_mag = match more.len() {
+    // A density: ρ↑ − ρ↓; non-collinear m_x, m_y, m_z in the frame of SAXIS,
+    // of which m_z is the one that ρ↑ − ρ↓ stands for. A potential: spin
+    // down; non-collinear the matrix ↑↑, ↑↓, ↓↑, ↓↓ in that frame. Either
+    // way it is the last grid that pairs with the first.
+    let noncollinear = more.len() == 3;
+    let mut charge_mag = match more.len() {
         1 => more.pop(),
-        3 => {
-            crate::utils::console::log_info(&format!(
-                "{path}: non-collinear run; the magnetization, spin-up and spin-down densities are along the spin axis (m_z in the frame of SAXIS)"
+        3 if quantity != Quantity::Elf => more.pop(),
+        2 | 3 => {
+            crate::utils::console::log_warn(&format!(
+                "{path}: {} grids, which are not those of one or two spins (did the run stop while writing it?); only the first is shown",
+                more.len() + 1
             ));
-            more.pop()
-        }
-        2 => {
-            crate::utils::console::log_warn(&format!("{path}: the file ends within the magnetization of a non-collinear run; only the total density is shown"));
             None
         }
         _ => None,
     };
+    if noncollinear && charge_mag.is_some() {
+        crate::utils::console::log_info(&format!("{path}: non-collinear run; the spin channels are along the spin axis (z in the frame of SAXIS)"));
+    }
+    if let (Some(second), true) = (charge_mag.as_mut(), quantity != Quantity::Density) {
+        for (t, m) in charge_total.iter_mut().zip(second.iter_mut()) {
+            let (up, down) = (*t, *m);
+            (*t, *m) = (0.5 * (up + down), up - down);
+        }
+    }
     let spin_polarized = charge_mag.is_some();
 
     Ok(ChgcarData {
         lattice,
         grid,
+        quantity,
         charge_total,
         charge_mag,
         spin_polarized,
@@ -263,14 +341,22 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     })
 }
 
+/// Why `a` − `b` makes no sense, if it does not.
+pub fn difference_refused(a: &ChgcarData, b: &ChgcarData) -> Option<String> {
+    if a.quantity != b.quantity {
+        Some(format!("the first file holds a {}, the second a {}", a.quantity.name(), b.quantity.name()))
+    } else if a.grid != b.grid {
+        Some(format!("their grids differ, {:?} and {:?}", a.grid, b.grid))
+    } else {
+        None
+    }
+}
+
 /// Compute charge density difference between two CHGCAR files.
 /// Both grids must have identical dimensions.
 pub fn compute_difference(a: &ChgcarData, b: &ChgcarData) -> io::Result<ChgcarData> {
-    if a.grid != b.grid {
-        return Err(io_err(&format!(
-            "Grid mismatch: {:?} vs {:?}",
-            a.grid, b.grid
-        )));
+    if let Some(why) = difference_refused(a, b) {
+        return Err(io_err(&why));
     }
     let charge_total: Vec<f64> = a
         .charge_total
@@ -292,6 +378,7 @@ pub fn compute_difference(a: &ChgcarData, b: &ChgcarData) -> io::Result<ChgcarDa
     Ok(ChgcarData {
         lattice: a.lattice,
         grid: a.grid,
+        quantity: a.quantity,
         charge_total,
         charge_mag,
         spin_polarized: a.spin_polarized && b.spin_polarized,
@@ -462,5 +549,22 @@ mod tests {
         assert_eq!(c.charge_up().unwrap(), vec![5.0; 8]);
         // Cut short after m_y.
         assert!(!read("cut", &[8.0, 0.25, 0.5]).spin_polarized);
+    }
+
+    #[test]
+    fn potentials_and_elf_keep_their_values_and_hold_spin_up_and_down() {
+        // The cell is 8 Å³: a density is divided by it, these are not.
+        assert_eq!(read("CHG", &[8.0]).normalized_total(), vec![1.0; 8]);
+        let v = read("LOCPOT", &[-13.0]);
+        assert_eq!((v.quantity, v.normalized_total()), (Quantity::Potential, vec![-13.0; 8]));
+        for (name, grids) in [("LOCPOT_up_down", vec![-14.0, -12.0]), ("LOCPOT_ncl", vec![-14.0, 0.5, 0.25, -12.0]), ("ELFCAR", vec![-14.0, -12.0])] {
+            let v = read(name, &grids);
+            assert_eq!(v.normalized_total(), vec![-13.0; 8], "{name}: the average");
+            assert_eq!(v.normalized_mag().unwrap(), vec![-2.0; 8], "{name}: up - down");
+            assert_eq!((v.charge_up().unwrap(), v.charge_down().unwrap()), (vec![-14.0; 8], vec![-12.0; 8]), "{name}");
+        }
+        // One thing minus another is refused.
+        let e = compute_difference(&read("LOCPOT", &[1.0]), &read("CHG", &[1.0])).unwrap_err();
+        assert!(e.to_string().contains("local potential"), "{e}");
     }
 }

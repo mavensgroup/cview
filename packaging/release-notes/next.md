@@ -1,3 +1,10 @@
+### New
+
+- **Local potential and ELF:** the Charge Density window reads VASP `LOCPOT`
+  (in eV) and `ELFCAR`, with spin up, spin down, their average and
+  difference. Before, both were divided by the cell volume and their second
+  spin grid was taken for a magnetization.
+
 ### Changed
 
 - The Symmetry and Band Path pages of the Analysis window search in the
@@ -27,3 +34,4 @@
   50 Å along one axis (slabs) no longer lose their high-angle peaks.
 - **DOSCAR:** integrals (electrons per type, moments) use the exact energy grid
   instead of energies rounded to 0.001 eV; they change by up to about 0.3 %.
+- **Charge density slices:** no stray black lines between the atoms.

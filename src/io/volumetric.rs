@@ -3,19 +3,20 @@
 // Volumetric 3D scalar fields for Post-process → Charge Density (both the 2D
 // slice and 3D isosurface pages):
 //
-//   - VASP `CHGCAR` / `CHG` / `LOCPOT` / `ELFCAR` (`io::chgcar`)
+//   - VASP `CHGCAR` / `CHG`, and `LOCPOT` / `ELFCAR` in their own units
+//     (`io::chgcar`, `Quantity`)
 //   - XCrySDen Structure Format `*.xsf` (`BEGIN_DATAGRID_3D`: QE `pp.x`
 //     output_format = 5, Wannier90, XCrySDen)
 //   - Gaussian Cube `*.cube` / `*.cub` (QE `pp.x` output_format = 6, CP2K,
 //     GPAW, ORCA, Gaussian, FHI-aims)
 //   - Quantum ESPRESSO `pp.x` intermediate `filplot` (all `ibrav` values)
 //
-// All formats are converted into `ChgcarData` (lattice in Å, Fortran x-fastest
+// Densities are converted into `ChgcarData` (lattice in Å, Fortran x-fastest
 // grid order, values stored as `density_e_per_ang3 * cell_volume_ang3` so
 // `ChgcarData::normalized_total()` gives physical e/Å³ and the cell mean
 // equals the exact integrated electron count / spin moment).
 
-use crate::io::chgcar::{self, ChgcarAtom, ChgcarData};
+use crate::io::chgcar::{self, ChgcarAtom, ChgcarData, Quantity};
 use crate::io::qe_dos::element_of_label;
 use crate::io::sprkkr_dos::fortran_float;
 use std::io::{self, BufRead};
@@ -883,6 +884,7 @@ pub fn parse_xsf_str(text: &str) -> io::Result<ChgcarData> {
     Ok(ChgcarData {
         lattice,
         grid,
+        quantity: Quantity::Density,
         charge_total,
         charge_mag: None,
         spin_polarized: false,
@@ -1009,6 +1011,7 @@ pub fn parse_cube_str(text: &str) -> io::Result<ChgcarData> {
     Ok(ChgcarData {
         lattice,
         grid,
+        quantity: Quantity::Density,
         charge_total,
         charge_mag: None,
         spin_polarized: false,
@@ -1144,6 +1147,7 @@ fn parse_qe_filplot_with_plotnum(text: &str) -> io::Result<(ChgcarData, Option<i
         ChgcarData {
             lattice,
             grid: [nr1, nr2, nr3],
+            quantity: Quantity::Density,
             charge_total,
             charge_mag: None,
             spin_polarized: false,

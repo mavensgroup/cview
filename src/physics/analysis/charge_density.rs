@@ -2,7 +2,7 @@
 // 2D slice extraction + marching squares isoline algorithm
 // Zero-copy for Total channel via Cow; atom projection for overlays
 
-use crate::io::chgcar::ChgcarData;
+use crate::io::chgcar::{ChgcarData, Quantity};
 use nalgebra::{Matrix3, Vector3};
 use std::borrow::Cow;
 
@@ -26,6 +26,22 @@ impl DensityChannel {
             Self::SpinUp => "Spin-up",
             Self::SpinDown => "Spin-down",
             Self::Magnetization => "Magnetization",
+        }
+    }
+
+    /// What the channel of a `quantity` holds, for titles.
+    pub fn title(&self, quantity: Quantity, spin_polarized: bool) -> String {
+        if quantity == Quantity::Density {
+            return format!("{} density", self.label());
+        }
+        let mut name = quantity.name().to_string();
+        name[..1].make_ascii_uppercase();
+        match self {
+            Self::Total if !spin_polarized => name,
+            Self::Total => format!("{name}, average of the spins"),
+            Self::SpinUp => format!("{name}, spin up"),
+            Self::SpinDown => format!("{name}, spin down"),
+            Self::Magnetization => format!("{name}, spin up − spin down"),
         }
     }
 
@@ -109,56 +125,23 @@ pub enum ThresholdMode {
 // Channel data selection — zero-copy for Total via Cow
 // ---------------------------------------------------------------------------
 
-/// Get the density data for a given channel.
+/// Get the density data for a given channel. `normalize`: per volume (a
+/// potential or ELF always is what it is).
 /// Returns `Cow::Borrowed` for Total (zero-copy), `Cow::Owned` for derived channels.
 pub fn get_channel_data<'a>(
     chgcar: &'a ChgcarData,
     channel: DensityChannel,
     normalize: bool,
 ) -> Option<Cow<'a, [f64]>> {
+    let scale = if normalize { chgcar.value_scale() } else { 1.0 };
+    let scaled = |v: Vec<f64>| -> Cow<'a, [f64]> { Cow::Owned(if scale == 1.0 { v } else { v.iter().map(|x| x / scale).collect() }) };
     match channel {
-        DensityChannel::Total => {
-            if normalize {
-                Some(Cow::Owned(chgcar.normalized_total()))
-            } else {
-                Some(Cow::Borrowed(&chgcar.charge_total))
-            }
-        }
-        DensityChannel::Magnetization => {
-            if normalize {
-                chgcar.normalized_mag().map(Cow::Owned)
-            } else {
-                chgcar.charge_mag.as_deref().map(Cow::Borrowed)
-            }
-        }
-        DensityChannel::SpinUp => {
-            if normalize {
-                let vol = chgcar.cell_volume();
-                chgcar.charge_up().map(|d| {
-                    if vol.abs() > 1e-30 {
-                        Cow::Owned(d.iter().map(|&v| v / vol).collect())
-                    } else {
-                        Cow::Owned(d)
-                    }
-                })
-            } else {
-                chgcar.charge_up().map(Cow::Owned)
-            }
-        }
-        DensityChannel::SpinDown => {
-            if normalize {
-                let vol = chgcar.cell_volume();
-                chgcar.charge_down().map(|d| {
-                    if vol.abs() > 1e-30 {
-                        Cow::Owned(d.iter().map(|&v| v / vol).collect())
-                    } else {
-                        Cow::Owned(d)
-                    }
-                })
-            } else {
-                chgcar.charge_down().map(Cow::Owned)
-            }
-        }
+        DensityChannel::Total if scale == 1.0 => Some(Cow::Borrowed(&chgcar.charge_total)),
+        DensityChannel::Magnetization if scale == 1.0 => chgcar.charge_mag.as_deref().map(Cow::Borrowed),
+        DensityChannel::Total => Some(Cow::Owned(chgcar.normalized_total())),
+        DensityChannel::Magnetization => chgcar.normalized_mag().map(Cow::Owned),
+        DensityChannel::SpinUp => chgcar.charge_up().map(scaled),
+        DensityChannel::SpinDown => chgcar.charge_down().map(scaled),
     }
 }
 
@@ -791,6 +774,7 @@ mod tests {
         ChgcarData {
             lattice,
             grid: n,
+            quantity: Default::default(),
             charge_total,
             charge_mag: None,
             spin_polarized: false,

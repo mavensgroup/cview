@@ -7,8 +7,6 @@ open an issue before starting on one so work isn't duplicated.
 
 In this order:
 
-- [ ] VASP `LOCPOT` and `ELFCAR` in the Charge Density window, in their own
-  units (they are not divided by the cell volume, as a `CHGCAR` is).
 - [ ] **Bands and DOS in one figure** when both are available: one energy
   axis, matching colours for atom types and orbitals, spin in both panels.
 - [ ] **Band gap** readout: band edges and their k-points, direct or indirect.
@@ -16,8 +14,7 @@ In this order:
   layer's heatmap and colour bar, as the spectral function uses).
 - [ ] Fermi surfaces from BXSF files.
 - [ ] Phonon mode animation.
-- [ ] Planar-averaged potential and work function of slabs, once `LOCPOT` is
-  read.
+- [ ] Planar-averaged potential and work function of slabs, from `LOCPOT`.
 
 ## Building and editing structures
 
@@ -63,6 +60,8 @@ In this order:
 
 - [x] **Charge density** from VASP CHGCAR: 2D slices, 3D isosurfaces,
   difference mode (Post-process → Charge Density).
+- [x] VASP `LOCPOT` (local potential, eV) and `ELFCAR` (ELF) in the same
+  window, in their own units and with their own spin channels.
 - [x] **SPR-KKR density of states** (`*.dos`): total, per atom type and
   per orbital, spin-resolved, with electron counts and spin moments to E_F
   (Post-process → Density of States).

@@ -3,7 +3,7 @@
 // Self-contained: heatmap + isolines + atom overlay rendered via Cairo
 // All rendering consolidated here — no separate rendering_charge_density module
 
-use crate::io::chgcar::{self, ChgcarData};
+use crate::io::chgcar::{self, ChgcarData, Quantity};
 use crate::io::volumetric;
 use crate::model::elements::{ColorScheme, get_element_color};
 use crate::physics::analysis::charge_density::{
@@ -423,7 +423,9 @@ fn draw_scene(
             let alpha = (1.0 - atom.distance_ang * 2.0).clamp(0.3, 1.0);
             let (er, eg, eb) = get_element_color(&atom.element, color_scheme);
 
-            // Filled circle with dark outline
+            // Filled circle with dark outline. The last atom's label leaves the
+            // pen where it ends; without a new path a line joins it to this one.
+            cr.new_path();
             cr.arc(ax, ay, atom_radius, 0.0, 2.0 * std::f64::consts::PI);
             cr.set_source_rgba(er, eg, eb, alpha);
             let _ = cr.fill_preserve();
@@ -636,12 +638,12 @@ fn write_npy_2d(path: &std::path::Path, data: &[Vec<f64>], n_rows: usize, n_cols
 
 /// Write a JSON sidecar describing the slice axes so the raw `.npy` can be
 /// plotted with correct physical extents.
-fn write_slice_metadata(path: &std::path::Path, slice: &DensitySlice) -> std::io::Result<()> {
+fn write_slice_metadata(path: &std::path::Path, slice: &DensitySlice, what: &str, unit: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     // Hand-rolled JSON (no serde dep needed here); labels have no quotes/escapes.
     let json = format!(
-        "{{\n  \"shape\": [{}, {}],\n  \"x_label\": \"{}\",\n  \"y_label\": \"{}\",\n  \
+        "{{\n  \"quantity\": \"{what}\",\n  \"unit\": \"{unit}\",\n  \"shape\": [{}, {}],\n  \"x_label\": \"{}\",\n  \"y_label\": \"{}\",\n  \
          \"x_extent_ang\": {},\n  \"y_extent_ang\": {},\n  \"data_min\": {},\n  \
          \"data_max\": {},\n  \"plane\": \"{}\",\n  \"position_frac\": {},\n  \
          \"note\": \"data is row-major (n_rows, n_cols); extent = [0, x_extent_ang, 0, y_extent_ang] for imshow(origin='upper')\"\n}}\n",
@@ -844,6 +846,7 @@ fn draw_3d_preview(
         let atom_r = 5.0;
         for (ax, ay, _, elem) in &atom_draw_list {
             let (r, g, b) = get_element_color(elem, color_scheme);
+            cr.new_path();
             cr.arc(*ax, *ay, atom_r, 0.0, 2.0 * std::f64::consts::PI);
             cr.set_source_rgb(r, g, b);
             let _ = cr.fill_preserve();
@@ -1379,7 +1382,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 cr.set_source_rgb(0.55, 0.55, 0.55);
                 cr.set_font_size(15.0);
                 cr.move_to(wf / 2.0 - 120.0, hf / 2.0);
-                let _ = cr.show_text("Load a volumetric file (CHGCAR, XSF, Cube, QE pp.x) to visualize");
+                let _ = cr.show_text("Load a volumetric file (CHGCAR, LOCPOT, ELFCAR, XSF, Cube, QE pp.x) to visualize");
             }
         });
     }
@@ -1396,8 +1399,15 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         let rd = radio_down.clone();
         let rm = radio_mag.clone();
         let da = drawing_area.clone();
+        let (norm, title) = (check_normalize.clone(), lbl_ch.clone());
         Rc::new(move |loaded: volumetric::LoadedVolumetric, path: std::path::PathBuf| {
             let volumetric::LoadedVolumetric { data, paired_path, prefer_magnetization } = loaded;
+            let density = data.quantity == Quantity::Density;
+            title.set_text(if density { "Density Channel" } else { "Channel" });
+            for (radio, name) in [&rt, &ru, &rd, &rm].into_iter().zip(channel_names(data.quantity, data.spin_polarized)) {
+                radio.set_label(Some(&name));
+            }
+            norm.set_visible(density);
             let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
             let spin = data.spin_polarized;
             let n_atoms = data.atoms.len();
@@ -1414,7 +1424,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 }
             ));
             lbl.set_text(&filename);
-            btn_spin.set_sensitive(true);
+            // A spin density has nothing to add to a potential or ELF.
+            btn_spin.set_sensitive(density);
             if let Some(ref sp) = paired_path {
                 let sp_name = sp.file_name().unwrap_or_default().to_string_lossy().to_string();
                 lbl_spin.set_text(&format!("Paired: {sp_name}"));
@@ -1527,6 +1538,14 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                     Ok(spin_data) => {
                         let mut s = st2.borrow_mut();
                         let Some(ref mut primary) = s.chgcar_a else { return };
+                        if spin_data.quantity != Quantity::Density {
+                            show_error_dialog(
+                                parent_win().as_ref(),
+                                "Not a Spin Density",
+                                &format!("This file holds a {}, not a spin density.", spin_data.quantity.name()),
+                            );
+                            return;
+                        }
                         if !volumetric::compatible_grid(primary, &spin_data) {
                             show_error_dialog(
                                 parent_win().as_ref(),
@@ -1608,6 +1627,15 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                     if let Some(path) = d.file().and_then(|f| f.path()) {
                         match volumetric::parse(path.to_str().unwrap_or("")) {
                             Ok(data) => {
+                                // Grids or quantities that do not match have
+                                // no difference: say so now, not by a blank plot.
+                                let refused = st2.borrow().chgcar_a.as_ref().and_then(|a| chgcar::difference_refused(a, &data));
+                                if let Some(why) = refused {
+                                    let parent_win =
+                                        btn_weak.upgrade().and_then(|b| b.root()).and_then(|r| r.downcast::<gtk4::Window>().ok());
+                                    show_error_dialog(parent_win.as_ref(), "No Difference", &format!("These two files cannot be subtracted: {why}."));
+                                    return;
+                                }
                                 lbl2.set_text(
                                     &path.file_name().unwrap_or_default().to_string_lossy(),
                                 );
@@ -1901,7 +1929,10 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                         SlicePlane::YZ => "YZ".into(),
                     }
                 };
-                let unit_str = if s.normalize { "e/ų" } else { "e" };
+                let unit_str = match s.chgcar_a.as_ref().map(|a| a.quantity).unwrap_or_default() {
+                    Quantity::Density if !s.normalize => "e",
+                    q => q.unit(),
+                };
                 status.set_text(&format!(
                     "{} | [{:.3e} … {:.3e}] {} | {} isolines | {} atoms",
                     plane_str,
@@ -1912,7 +1943,11 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                     s.cached_atoms.len(),
                 ));
             } else {
-                status.set_text("No data — load a CHGCAR first.");
+                let refused = match (&s.chgcar_a, &s.chgcar_b) {
+                    (Some(a), Some(b)) if s.difference_mode => chgcar::difference_refused(a, b),
+                    _ => None,
+                };
+                status.set_text(&refused.map_or("No data — load a CHGCAR first.".into(), |why| format!("No difference: {why}.")));
             }
             da.queue_draw();
         });
@@ -2092,6 +2127,12 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 Some(sl) => sl.clone(),
                 None => return,
             };
+            let (quantity, spin) = s.chgcar_a.as_ref().map_or((Quantity::Density, false), |a| (a.quantity, a.spin_polarized));
+            let what = s.channel.title(quantity, spin);
+            let unit = match quantity {
+                Quantity::Density if !s.normalize => "e",
+                q => q.unit(),
+            };
             drop(s);
 
             let native = FileChooserNative::new(
@@ -2109,6 +2150,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             native.add_filter(&f_npy);
             native.set_current_name("charge_density.npy");
 
+            let what = what.clone();
             native.connect_response(move |d, resp| {
                 if resp != ResponseType::Accept {
                     return;
@@ -2122,7 +2164,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 match write_npy_2d(&path, &slice.data, slice.n_rows, slice.n_cols) {
                     Ok(()) => {
                         let meta_path = path.with_extension("json");
-                        let _ = write_slice_metadata(&meta_path, &slice);
+                        let _ = write_slice_metadata(&meta_path, &slice, &what, unit);
                         crate::utils::console::log_info(&format!(
                             "Exported data: {} ({}×{}) + {}",
                             path.display(),
@@ -2202,6 +2244,18 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// The channel switches' names: total, spin up, spin down, up − down.
+fn channel_names(q: Quantity, spin_polarized: bool) -> [String; 4] {
+    let s = q.symbol();
+    let (whole, difference) = match q {
+        Quantity::Density => (format!("Total  ({s}↑ + {s}↓)"), "Magnetization"),
+        _ if spin_polarized => (format!("Average  (({s}↑ + {s}↓)/2)"), "Difference"),
+        Quantity::Potential => ("Local potential  (V)".into(), "Difference"),
+        Quantity::Elf => ("ELF".into(), "Difference"),
+    };
+    [whole, format!("Spin-up  ({s}↑)"), format!("Spin-down  ({s}↓)"), format!("{difference}  ({s}↑ − {s}↓)")]
+}
+
 pub fn chgcar_chooser(parent: Option<&gtk4::Window>) -> FileChooserNative {
     let native = FileChooserNative::new(
         Some("Open Volumetric Data"),
@@ -2211,9 +2265,11 @@ pub fn chgcar_chooser(parent: Option<&gtk4::Window>) -> FileChooserNative {
         Some("Cancel"),
     );
     let filter = FileFilter::new();
-    filter.set_name(Some("Volumetric data (CHGCAR, *.xsf, *.cube, QE pp.x)"));
+    filter.set_name(Some("Volumetric data (CHGCAR, LOCPOT, ELFCAR, *.xsf, *.cube, QE pp.x)"));
     filter.add_pattern("CHGCAR");
     filter.add_pattern("CHGCAR*");
+    filter.add_pattern("LOCPOT*");
+    filter.add_pattern("ELFCAR*");
     filter.add_pattern("*.chgcar");
     filter.add_pattern("*.xsf");
     filter.add_pattern("*.XSF");
