@@ -74,6 +74,8 @@ For VASP, the cell totals are the DOSCAR's own running electron count (its integ
 
 CView also compares the count with `NELECT` (from the OUTCAR beside a DOSCAR, or from the `vasprun.xml` itself). When they disagree (too few k-points, for example), CView logs a warning and marks the counts as in doubt; the plot is drawn as usual.
 
+**Energy grid.** A DOSCAR gives its energies to 0.001 eV only. CView takes the evenly spaced grid from the file's header, which has eight digits, so the integrals are not off by the rounding.
+
 **DOSCAR of a relaxation.** In a run with `NSW` above 1, VASP writes the last step's total DOS and electron count to the DOSCAR divided by `NSW`, however many steps it took, but leaves the projected DOS whole. With `NSW = 99` the total is 99 times too small and lies under its own parts. CView multiplies the total back. It takes `NSW` from the `OUTCAR`, `vasprun.xml` or `INCAR` beside the DOSCAR, and does this only when the electron count confirms it. The line under the plot, the System Log and the exported files say so. With none of those files beside it, the total is drawn as written and the System Log warns that the parts exceed it. A `vasprun.xml` does not have this problem.
 
 For SPR-KKR, all counts are integrals over the file's energy window only. Semicore states below the window are not counted, so the electron counts are valence counts in that window. The `.dos` file holds atom types and s, p, d, f sums only, so single orbitals and atoms cannot be shown. The moments should match the spin moments in SPR-KKR's output, up to sign. SPR-KKR may print the moment with the opposite sign, depending on its spin quantisation axis.

@@ -1173,7 +1173,7 @@ fn get_atom_data(element: &str) -> AtomData {
             symbol: "Pu",
             name: "Plutonium",
             cromer_mann: [
-                35.5103, 0.498626, 22.5787, 2.96627, 12.7766, 11.9484, 4.92159, 22.7502, 13.2116,
+                36.5254, 0.499384, 23.8083, 3.26371, 16.7707, 14.9455, 3.47947, 105.98, 13.3812,
             ],
             covalent_radius: 1.87,
             ionic_radius: 0.96,

@@ -101,6 +101,7 @@
 use crate::model::bvs::BvsParams;
 use crate::model::elements::get_electronegativity;
 use crate::model::structure::Structure;
+use crate::utils::geometry::NearestImage;
 use nalgebra::{Matrix3, Vector3};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -408,7 +409,7 @@ fn nearest_neighbor_chi(
 
     let element_i = &structure.atoms[atom_idx].element;
     let p_i = Vector3::from(structure.atoms[atom_idx].position);
-    let inv_lt = lat.transpose().try_inverse();
+    let near = if pbc { NearestImage::new(&lat.transpose()) } else { None };
 
     let mut best_d2 = f64::MAX;
     let mut best_chi = None;
@@ -423,30 +424,8 @@ fn nearest_neighbor_chi(
         }
         let p_j = Vector3::from(neighbor.position);
 
-        let d2_min = if let (true, Some(inv)) = (pbc, inv_lt) {
-            // Minimum image: wrap Δfrac to [-1/2, 1/2) per component. Exact
-            // for the nearest-neighbor question in all but pathologically
-            // oblique cells, and immune to unwrapped input coordinates.
-            let mut df = inv * p_j - inv * p_i;
-            for k in 0..3 {
-                df[k] -= df[k].round();
-            }
-            let mut min2 = f64::MAX;
-            for nx in -1..=1_i32 {
-                for ny in -1..=1_i32 {
-                    for nz in -1..=1_i32 {
-                        let img = df + Vector3::new(nx as f64, ny as f64, nz as f64);
-                        let d2 = (lat.transpose() * img).norm_squared();
-                        if d2 < min2 {
-                            min2 = d2;
-                        }
-                    }
-                }
-            }
-            min2
-        } else {
-            (p_i - p_j).norm_squared()
-        };
+        let d = p_j - p_i;
+        let d2_min = near.as_ref().map_or(d, |n| n.shortest(d)).norm_squared();
 
         if d2_min < best_d2 {
             best_d2 = d2_min;

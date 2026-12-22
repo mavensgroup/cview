@@ -10,8 +10,8 @@ The window has two pages, chosen at the top: **Slice (2D)** and **3D Isosurface*
 The Slice page uses a high-precision 2D slice extraction technique coupled with a **marching squares** algorithm for isoline generation.
 
 Slices can be defined in two ways:
-1.  **Crystallographic Planes**: Fast slicing perpendicular to the primary lattice vectors (XY, XZ, YZ planes) at a specific fractional coordinate.
-2.  **Miller Planes**: General slicing along any $(hkl)$ index. The internal engine interpolates the 3D grid data onto the specified arbitrary plane.
+1.  **Crystallographic Planes**: Fast slicing perpendicular to the primary lattice vectors (XY, XZ, YZ planes) at a specific fractional coordinate. Between two grid planes the values are interpolated.
+2.  **Miller Planes**: General slicing along any $(hkl)$ index. The internal engine interpolates the 3D grid data onto the specified arbitrary plane. Atoms within the tolerance of the plane are drawn on it; one on a face, edge or corner of the cell appears at each of its images there.
 
 
 
@@ -20,6 +20,8 @@ For spin-polarized calculations, CView supports extracting specific electronic c
 * **Total Density**: Standard $\\rho_{up} + \\rho_{down}$.
 * **Spin-Up / Spin-Down**: Isolated individual spin channels.
 * **Magnetization**: The difference $\\rho_{up} - \\rho_{down}$. This channel automatically applies a diverging colormap to clearly delineate positive and negative magnetic moments.
+
+The `CHGCAR` of a non-collinear run holds the magnetization as a vector. CView shows its component along the spin axis ($m_z$ in the frame of `SAXIS`), and takes spin-up and spin-down along that axis too.
 
 ## Difference Density Maps
 A powerful feature of the module is the **Difference Mode**. You can load any two compatible volumetric files (CHGCAR, XSF, Cube or QE `pp.x` on the same grid, e.g. a combined system and an isolated adatom) to compute and visualize charge transfer.
@@ -38,7 +40,7 @@ The software calculates $\\Delta\\rho(r) = \\rho_A(r) - \\rho_B(r)$ on the fly, 
 ### Exporting
 Slices can be instantly exported as high-resolution `png` or `pdf` images directly from the visualization tab, complete with isolines, heatmaps, and atomic projections.
 
-The **Export Data (NumPy .npy)** action also saves the raw 2D slice as a float64 NumPy array with a JSON sidecar containing the axis extents and labels.
+The **Export Data (NumPy .npy)** action also saves the raw 2D slice as a float64 NumPy array with a JSON sidecar containing the axis extents and labels. Its first and last rows and columns lie on the edges of the slice, so for an XY, XZ or YZ slice the last ones repeat the first (the periodic image).
 
 **Export Configuration**: Settings (font sizes, colorbar tick labels, line thickness) are read **live** from the Preferences dialog at the moment you click export — not when the window opens. This ensures your exports always match your current preferences.
 

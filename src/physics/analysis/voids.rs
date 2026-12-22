@@ -2,7 +2,7 @@
 
 use crate::model::elements::{get_atom_cov, get_atom_ionic_radius, get_atom_vdw};
 use crate::model::structure::Structure;
-use crate::utils::linalg::cart_to_frac;
+use crate::utils::geometry::{reduced_basis, NearestImage};
 use crate::utils::task::CancelToken;
 use nalgebra::{Matrix3, Vector3};
 use rayon::prelude::*;
@@ -265,54 +265,32 @@ struct ProbeAtom {
 
 /// Distance from `point` (fractional) to the nearest atom *surface*, in Å.
 ///
-/// Brute-force reference implementation: scans every atom, and for an oblique
-/// cell every one of the 27 images around the component-wise-rounded offset.
-/// [`ImageGrid`] is what the sampling loops actually use; this is kept as the
-/// definition the fast path is tested against.
+/// Brute-force reference implementation: scans every atom and all its images
+/// up to five cells away. [`ImageGrid`] is what the sampling loops actually
+/// use; this is kept as the definition the fast path is tested against.
 #[cfg(test)]
-fn min_surface_distance(
-    point: Vector3<f64>,
-    atoms: &[ProbeAtom],
-    basis: &Matrix3<f64>,
-    oblique: bool,
-) -> f64 {
+fn min_surface_distance(point: Vector3<f64>, atoms: &[ProbeAtom], basis: &Matrix3<f64>) -> f64 {
     let mut min_dist = f64::MAX;
-
     for atom in atoms {
-        // Minimum image convention (periodic boundaries).
-        let mut df = point - atom.frac;
-        df.x -= df.x.round();
-        df.y -= df.y.round();
-        df.z -= df.z.round();
-
-        let center_dist = if oblique {
-            let mut best_sq = f64::MAX;
-            for ox in -1..=1 {
-                for oy in -1..=1 {
-                    for oz in -1..=1 {
-                        let d = basis * (df + Vector3::new(ox as f64, oy as f64, oz as f64));
-                        best_sq = best_sq.min(d.norm_squared());
-                    }
+        let df = (point - atom.frac).map(|x| x - x.round());
+        for ox in -5..=5 {
+            for oy in -5..=5 {
+                for oz in -5..=5 {
+                    let d = (basis * (df + Vector3::new(ox as f64, oy as f64, oz as f64))).norm();
+                    min_dist = min_dist.min(d - atom.radius);
                 }
             }
-            best_sq.sqrt()
-        } else {
-            (basis * df).norm()
-        };
-
-        min_dist = min_dist.min(center_dist - atom.radius);
+        }
     }
-
     min_dist
 }
 
 /// Uniform cell list over the periodic images of the framework atoms.
 ///
-/// The naive kernel is O(grid points x atoms), and for an oblique cell every
-/// one of those pairs pays a further 27-image rescan to find the true minimum
-/// image — 6 s for a 216-atom cell at 0.15 Å, all of it on one user action.
+/// The naive kernel is O(grid points x atoms), and every one of those pairs
+/// pays a further 27-image rescan to find the true minimum image — 6 s for a 216-atom cell at 0.15 Å, all of it on one user action.
 ///
-/// Expanding each atom into its 27 images once, up front, does two things:
+/// Expanding each atom into its nearby images once, up front, does two things:
 /// the minimum-image search disappears (the images are explicit, so a plain
 /// Cartesian distance is exact), and a spatial hash over them turns the inner
 /// loop into a local neighbourhood scan whose cost does not grow with the
@@ -328,23 +306,27 @@ struct ImageGrid {
     radii: Vec<f64>,
     /// Largest radius present, needed by the shell-termination bound.
     max_radius: f64,
+    basis: Matrix3<f64>,
+    inv_basis: Matrix3<f64>,
 }
 
 impl ImageGrid {
-    fn build(atoms: &[ProbeAtom], basis: &Matrix3<f64>) -> Self {
-        // Every atom in its own cell plus the 26 surrounding ones. A grid
-        // point lies in the central cell, so its true nearest image is always
-        // among these — the same guarantee the brute-force path relies on.
-        let mut positions = Vec::with_capacity(atoms.len() * 27);
-        let mut radii = Vec::with_capacity(atoms.len() * 27);
+    /// `basis` must be reduced (`geometry::reduced_basis`).
+    fn build(atoms: &[ProbeAtom], basis: &Matrix3<f64>, inv_basis: &Matrix3<f64>) -> Self {
+        // In a reduced basis an atom's nearest image is within 3/2 of a cell
+        // of the point along every axis, and points are wrapped into the
+        // central cell, so the images with coordinates in [-3/2, 5/2) hold
+        // every nearest one.
+        let mut positions = Vec::with_capacity(atoms.len() * 64);
+        let mut radii = Vec::with_capacity(atoms.len() * 64);
 
         for atom in atoms {
-            for ox in -1..=1 {
-                for oy in -1..=1 {
-                    for oz in -1..=1 {
-                        let shifted =
-                            atom.frac + Vector3::new(ox as f64, oy as f64, oz as f64);
-                        positions.push(basis * shifted);
+            let home = wrap_frac(atom.frac);
+            let shifts = |x: f64| (-2..=2).map(move |n| x + n as f64).filter(|x| (-1.5..2.5).contains(x));
+            for x in shifts(home.x) {
+                for y in shifts(home.y) {
+                    for z in shifts(home.z) {
+                        positions.push(basis * Vector3::new(x, y, z));
                         radii.push(atom.radius);
                     }
                 }
@@ -394,6 +376,8 @@ impl ImageGrid {
             positions,
             radii,
             max_radius,
+            basis: *basis,
+            inv_basis: *inv_basis,
         }
     }
 
@@ -411,7 +395,7 @@ impl ImageGrid {
         ]
     }
 
-    /// Distance from a Cartesian point to the nearest atom surface.
+    /// Distance from a Cartesian point (anywhere) to the nearest atom surface.
     ///
     /// Searches cells in expanding Chebyshev shells. After shell `s` is done,
     /// nothing unsearched can be nearer than `s * cell_size` (the query point
@@ -419,6 +403,7 @@ impl ImageGrid {
     /// best possible remaining surface distance is `s * cell_size - r_max`.
     /// Once that cannot beat the best found, the answer is settled.
     fn nearest_surface_distance(&self, p: Vector3<f64>) -> f64 {
+        let p = self.basis * wrap_frac(self.inv_basis * p);
         let base = Self::cell_of(p, self.origin, self.cell_size, self.dims);
         let base = [base[0] as isize, base[1] as isize, base[2] as isize];
 
@@ -471,6 +456,30 @@ impl ImageGrid {
 
         best
     }
+
+    /// Unit vectors to `p` from every atom image whose surface is within
+    /// `reach` of it.
+    fn away_from_nearest(&self, p: Vector3<f64>, reach: f64) -> Vec<Vector3<f64>> {
+        let p = self.basis * wrap_frac(self.inv_basis * p);
+        let far = Vector3::repeat((reach + self.max_radius).max(0.0));
+        let lo = Self::cell_of(p - far, self.origin, self.cell_size, self.dims);
+        let hi = Self::cell_of(p + far, self.origin, self.cell_size, self.dims);
+        let mut out = Vec::new();
+        for z in lo[2]..=hi[2] {
+            for y in lo[1]..=hi[1] {
+                for x in lo[0]..=hi[0] {
+                    for &i in &self.cells[z * self.dims[0] * self.dims[1] + y * self.dims[0] + x] {
+                        let d = p - self.positions[i as usize];
+                        let r = d.norm();
+                        if r > 1e-9 && r - self.radii[i as usize] <= reach {
+                            out.push(d / r);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The distance function sampled on a regular fractional grid over the cell.
@@ -490,12 +499,16 @@ pub struct DistanceField {
     /// Indexed `k * (nx * ny) + j * nx + i` — `i` fastest, matching the
     /// sampling loops and the z-slice parallelism.
     data: Vec<f32>,
-    /// Columns are the lattice vectors: maps fractional → Cartesian.
+    /// The lattice sampled, reduced to its shortest vectors (columns), and
+    /// its inverse. Every fractional coordinate of the field is in this
+    /// basis; `to_cell` converts to the structure's own cell.
     basis: Matrix3<f64>,
-    /// Cartesian → fractional.
     inv_basis: Matrix3<f64>,
+    /// The structure's cell (columns) and its inverse.
+    cell: Matrix3<f64>,
+    inv_cell: Matrix3<f64>,
     images: ImageGrid,
-    oblique: bool,
+    nearest: NearestImage,
     config: VoidConfig,
 }
 
@@ -517,6 +530,13 @@ impl DistanceField {
         self.data[k * self.nx * self.ny + j * self.nx + i] as f64
     }
 
+    /// Whether none of the 26 samples around this one is higher.
+    pub fn is_peak(&self, i: usize, j: usize, k: usize) -> bool {
+        let (i, j, k) = (i as isize, j as isize, k as isize);
+        let here = self.at(i, j, k);
+        (-1..=1).all(|dk| (-1..=1).all(|dj| (-1..=1).all(|di| self.at(i + di, j + dj, k + dk) <= here)))
+    }
+
     /// Fractional coordinates of a grid index.
     pub fn frac_of(&self, i: usize, j: usize, k: usize) -> Vector3<f64> {
         Vector3::new(
@@ -532,6 +552,13 @@ impl DistanceField {
         self.images.nearest_surface_distance(self.basis * frac)
     }
 
+    /// A point of the field in the structure's own cell: fractional
+    /// coordinates there, in [0, 1), and Cartesian.
+    pub fn to_cell(&self, frac: Vector3<f64>) -> (Vector3<f64>, Vector3<f64>) {
+        let f = wrap_frac(self.inv_cell * (self.basis * frac));
+        (f, self.cell * f)
+    }
+
     pub fn to_cart(&self, frac: Vector3<f64>) -> Vector3<f64> {
         self.basis * frac
     }
@@ -542,25 +569,7 @@ impl DistanceField {
 
     /// Shortest Cartesian distance between two fractional points under PBC.
     pub fn min_image_distance(&self, a: Vector3<f64>, b: Vector3<f64>) -> f64 {
-        let mut df = a - b;
-        df.x -= df.x.round();
-        df.y -= df.y.round();
-        df.z -= df.z.round();
-
-        if self.oblique {
-            let mut best_sq = f64::MAX;
-            for ox in -1..=1 {
-                for oy in -1..=1 {
-                    for oz in -1..=1 {
-                        let d = self.basis * (df + Vector3::new(ox as f64, oy as f64, oz as f64));
-                        best_sq = best_sq.min(d.norm_squared());
-                    }
-                }
-            }
-            best_sq.sqrt()
-        } else {
-            (self.basis * df).norm()
-        }
+        self.nearest.shortest(self.basis * (a - b)).norm()
     }
 
     /// Smallest perpendicular spacing between adjacent sampling planes, in Å.
@@ -574,44 +583,108 @@ impl DistanceField {
 
     /// Walk a grid maximum to the true continuous maximum nearby.
     ///
-    /// A compass (pattern) search rather than a gradient step: at a maximum of
-    /// the distance function several atoms are equidistant, so the gradient is
-    /// discontinuous there and a descent method stalls or oscillates. Halving
-    /// the step on failure converges cleanly to well below the grid spacing.
-    ///
-    /// Steps are taken in Cartesian space and converted to fractional, so the
-    /// search is isotropic in real space even in a sheared cell.
+    /// The clearance is the smallest of the distances to all atom surfaces,
+    /// so it has ridges where two or more atoms are equally near, and its
+    /// maxima sit where ridges meet. Trying fixed directions stalls on a
+    /// ridge that runs between them. Instead, take every atom that is nearest
+    /// to within `slack` and step the way that gains on all of them at once:
+    /// along the shortest vector in the convex hull of the directions away
+    /// from them. When that vector vanishes the atoms surround the point:
+    /// tighten `slack` and repeat. They may surround it only within a line or
+    /// a plane (midway between two atoms, in the middle of a flat window);
+    /// that is a saddle, left along the direction they lie across.
     pub fn refine_maximum(&self, start: Vector3<f64>) -> (Vector3<f64>, f64) {
-        let dirs = compass_directions();
-
-        let mut best = start;
-        let mut best_d = self.distance_at_frac(best);
-
-        // Start at the grid spacing — the maximum is by construction within one
-        // grid step of where we started — and stop well under any radius
-        // difference that could matter chemically.
-        let mut step = self.spacing_hint();
-        const MIN_STEP: f64 = 1e-4;
-
-        while step > MIN_STEP {
-            let mut improved = false;
-
-            for dir in &dirs {
-                let trial = best + self.to_frac(dir * step);
-                let d = self.distance_at_frac(trial);
-                if d > best_d {
-                    best_d = d;
-                    best = trial;
-                    improved = true;
+        const PRECISION: f64 = 1e-6;
+        let mut best = self.basis * start;
+        let mut best_d = self.images.nearest_surface_distance(best);
+        let mut slack = self.spacing_hint();
+        // Each round either gains height or halves the slack; the bound is
+        // only a guard.
+        for _ in 0..2000 {
+            if slack < PRECISION {
+                break;
+            }
+            let away = self.images.away_from_nearest(best, best_d + slack);
+            let uphill = shortest_in_hull(&away);
+            let slope = uphill.norm();
+            let mut moved = false;
+            if slope > 1e-4 {
+                let dir = uphill / slope;
+                let mut step = slack;
+                while step > 0.01 * slack {
+                    let trial = best + dir * step;
+                    let d = self.images.nearest_surface_distance(trial);
+                    if d > best_d + 0.1 * slope * step {
+                        (best, best_d, moved) = (trial, d, true);
+                        break;
+                    }
+                    step *= 0.5;
                 }
             }
-
-            if !improved {
-                step *= 0.5;
+            if !moved {
+                let spread: Matrix3<f64> = away.iter().map(|u| u * u.transpose()).sum();
+                let eigen = spread.symmetric_eigen();
+                let across = eigen.eigenvectors.column(eigen.eigenvalues.imin()).into_owned();
+                let mut step = self.spacing_hint();
+                while !moved && step > 1e-3 {
+                    for trial in [best + across * step, best - across * step] {
+                        let d = self.images.nearest_surface_distance(trial);
+                        // Moving across raises each distance r to √(r² + step²).
+                        if d > best_d + 1e-3 * step * step {
+                            (best, best_d, moved) = (trial, d, true);
+                            break;
+                        }
+                    }
+                    step *= 0.5;
+                }
+            }
+            if !moved {
+                slack *= 0.5;
             }
         }
+        (wrap_frac(self.to_frac(best)), best_d)
+    }
 
-        (wrap_frac(best), best_d)
+    /// The largest clearance anywhere in the cell and where it is.
+    ///
+    /// The highest sample need not be next to the highest point: it can lie
+    /// lower than the sample beside another maximum by up to the distance
+    /// from a point to its nearest grid node. So every sampled maximum that
+    /// could still win is refined, the highest first.
+    fn largest_sphere(&self) -> (Vector3<f64>, f64) {
+        const MOST: usize = 256;
+        let step = Matrix3::from_columns(&[
+            self.basis.column(0) / self.nx as f64,
+            self.basis.column(1) / self.ny as f64,
+            self.basis.column(2) / self.nz as f64,
+        ]);
+        // No point is further from a lattice than half the root of the sum
+        // of its squared vectors.
+        let to_node = 0.5 * step.norm();
+        let (_, top_frac) = self.global_max();
+        let (mut centre, mut radius) = self.refine_maximum(top_frac);
+        let mut peaks: Vec<(f64, Vector3<f64>)> = Vec::new();
+        for k in 0..self.nz {
+            for j in 0..self.ny {
+                for i in 0..self.nx {
+                    let d = self.at(i as isize, j as isize, k as isize);
+                    if d + to_node > radius && self.is_peak(i, j, k) {
+                        peaks.push((d, self.frac_of(i, j, k)));
+                    }
+                }
+            }
+        }
+        peaks.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (d, f) in peaks.into_iter().take(MOST) {
+            if d + to_node <= radius {
+                break;
+            }
+            let (c, r) = self.refine_maximum(f);
+            if r > radius + 1e-6 {
+                (centre, radius) = (c, r);
+            }
+        }
+        (centre, radius)
     }
 
     /// Largest sampled clearance and the fractional point where it occurs.
@@ -644,21 +717,21 @@ impl DistanceField {
     }
 }
 
-/// 26 unit vectors covering the face, edge and corner directions of a cube.
-/// The step set for the pattern search in [`refine_site`].
-fn compass_directions() -> Vec<Vector3<f64>> {
-    let mut dirs = Vec::with_capacity(26);
-    for dx in -1..=1 {
-        for dy in -1..=1 {
-            for dz in -1..=1 {
-                if dx == 0 && dy == 0 && dz == 0 {
-                    continue;
-                }
-                dirs.push(Vector3::new(dx as f64, dy as f64, dz as f64).normalize());
-            }
+/// The point of the convex hull of `v` nearest to the origin (Gilbert's
+/// algorithm, with exact steps along each edge it takes).
+fn shortest_in_hull(v: &[Vector3<f64>]) -> Vector3<f64> {
+    let Some(first) = v.first() else { return Vector3::zeros() };
+    let mut p = *first;
+    for _ in 0..200 {
+        let Some(q) = v.iter().min_by(|a, b| a.dot(&p).total_cmp(&b.dot(&p))) else { break };
+        // No vertex lies nearer the origin than p does, along p.
+        if p.norm_squared() - q.dot(&p) < 1e-10 {
+            break;
         }
+        let edge = q - p;
+        p += edge * (-p.dot(&edge) / edge.norm_squared()).clamp(0.0, 1.0);
     }
-    dirs
+    p
 }
 
 fn wrap_frac(v: Vector3<f64>) -> Vector3<f64> {
@@ -727,11 +800,16 @@ pub fn calculate_distance_field_cancellable(
     let lat = structure.lattice;
 
     // Basis: columns = lattice vectors — maps fractional → Cartesian
-    let basis = Matrix3::from_columns(&[
+    let cell = Matrix3::from_columns(&[
         Vector3::from(lat[0]),
         Vector3::from(lat[1]),
         Vector3::from(lat[2]),
     ]);
+    let inv_cell = cell.try_inverse().ok_or(VoidError::SingularLattice)?;
+    // Sample the lattice's shortest cell. In a sheared one the plane
+    // spacings below are small whatever the volume, so the grid would have
+    // too few points, far apart, and its neighbours would not be neighbours.
+    let basis = reduced_basis(&cell);
     let inv_basis = basis.try_inverse().ok_or(VoidError::SingularLattice)?;
 
     // Grid dimensions from the interplanar spacings, so `grid_resolution`
@@ -755,30 +833,21 @@ pub fn calculate_distance_field_cancellable(
     let atoms: Vec<ProbeAtom> = structure
         .atoms
         .iter()
-        .filter_map(|a| {
-            let frac = cart_to_frac(a.position, lat)?;
+        .map(|a| {
             let raw_radius = match config.radius_type {
                 RadiusType::Ionic => get_atom_ionic_radius(&a.element),
                 RadiusType::VanDerWaals => get_atom_vdw(&a.element),
                 RadiusType::Covalent => get_atom_cov(&a.element),
             };
-            Some(ProbeAtom {
-                frac: Vector3::from(frac),
+            ProbeAtom {
+                frac: inv_basis * Vector3::from(a.position),
                 radius: raw_radius * config.radii_scale,
-            })
+            }
         })
         .collect();
 
-    // Detect obliqueness once so the 27-offset scan is paid for only where
-    // component-wise rounding is not already the exact minimum image.
-    let a_col = basis.column(0);
-    let b_col = basis.column(1);
-    let c_col = basis.column(2);
-    let oblique = a_col.dot(&b_col).abs() > 1e-9
-        || a_col.dot(&c_col).abs() > 1e-9
-        || b_col.dot(&c_col).abs() > 1e-9;
-
-    let images = ImageGrid::build(&atoms, &basis);
+    let nearest = NearestImage::new(&basis).ok_or(VoidError::SingularLattice)?;
+    let images = ImageGrid::build(&atoms, &basis, &inv_basis);
 
     // --- Parallel Grid Sampling ---
     // Parallelize over z-slices for good load balancing. Grid points are
@@ -826,8 +895,10 @@ pub fn calculate_distance_field_cancellable(
         data,
         basis,
         inv_basis,
+        cell,
+        inv_cell,
         images,
-        oblique,
+        nearest,
         config,
     }))
 }
@@ -872,18 +943,12 @@ pub fn calculate_voids_cancellable(
 pub fn summarize(field: &DistanceField) -> VoidResult {
     let config = field.config();
 
-
     // The sampled maximum is quantized by the grid; refine it off-lattice
     // before reporting. This number decides which ions are said to fit, and
     // at a 0.25 A grid the quantization error straddles Li+ and Mg2+.
-    let (grid_max, grid_frac) = field.global_max();
-    let (centre_frac, max_sphere_radius) = if grid_max > f64::NEG_INFINITY {
-        field.refine_maximum(grid_frac)
-    } else {
-        (grid_frac, grid_max)
-    };
+    let (centre_frac, max_sphere_radius) = field.largest_sphere();
 
-    let centre = field.to_cart(centre_frac);
+    let (_, centre) = field.to_cell(centre_frac);
     let max_sphere_center = [centre.x, centre.y, centre.z];
 
     let void_points = field.count_above(config.probe_radius);
@@ -988,14 +1053,14 @@ mod tests {
             .atoms
             .iter()
             .map(|a| ProbeAtom {
-                frac: Vector3::from(cart_to_frac(a.position, lattice).unwrap()),
+                frac: field.inv_basis * Vector3::from(a.position),
                 radius: get_atom_ionic_radius(&a.element),
             })
             .collect();
 
         for p in sample_points(400) {
             let fast = field.distance_at_frac(p);
-            let slow = min_surface_distance(p, &atoms, &field.basis, field.oblique);
+            let slow = min_surface_distance(p, &atoms, &field.basis);
             assert!(
                 (fast - slow).abs() < 1e-9,
                 "cell list {} != brute force {} at {:?}",
@@ -1034,6 +1099,42 @@ mod tests {
         );
     }
 
+    /// The same crystal in a cell sheared by whole lattice vectors: the
+    /// nearest image is several of that cell's translations away.
+    #[test]
+    fn voids_do_not_depend_on_the_cell_chosen() {
+        let fracs = [[0.0, 0.0, 0.0], [0.3, 0.1, 0.4]];
+        let (a, b, c) = ([4.0, 0.0, 0.0], [12.0, 4.5, 0.0], [8.0, 9.0, 5.0]);
+        assert_matches_brute_force([a, b, c], &fracs);
+        let sheared = structure([a, b, c], &fracs);
+        let mut plain = sheared.clone();
+        plain.lattice = [a, [0.0, 4.5, 0.0], [0.0, 0.0, 5.0]];
+        let (p, q) = (quick_void_analysis(&plain).unwrap(), quick_void_analysis(&sheared).unwrap());
+        assert!((p.max_sphere_radius - q.max_sphere_radius).abs() < 1e-3, "{} and {}", p.max_sphere_radius, q.max_sphere_radius);
+    }
+
+    /// Two atoms per cell with unequal holes: the largest one must be found
+    /// on any grid, whichever hole the highest sample happens to fall in.
+    #[test]
+    fn the_largest_sphere_does_not_depend_on_the_grid() {
+        let fracs = [[0.0, 0.0, 0.0], [0.31, 0.17, 0.44], [0.62, 0.55, 0.13]];
+        let s = structure([[4.6, 0.0, 0.0], [1.3, 5.1, 0.0], [0.9, 1.7, 6.2]], &fracs);
+        let radius = |grid_resolution: f64| {
+            let r = calculate_voids(&s, VoidConfig { grid_resolution, ..VoidConfig::geometric() }).unwrap();
+            let field = calculate_distance_field(&s, VoidConfig::geometric()).unwrap();
+            let at = field.distance_at_frac(field.to_frac(Vector3::from(r.max_sphere_center)));
+            assert!((at - r.max_sphere_radius).abs() < 1e-9);
+            r.max_sphere_radius
+        };
+        let fine = radius(0.05);
+        // Nothing on a dense sample is larger.
+        let field = calculate_distance_field(&s, VoidConfig { grid_resolution: 0.05, ..VoidConfig::geometric() }).unwrap();
+        assert!(fine >= field.global_max().0 - 1e-6);
+        for res in [0.6, 0.45, 0.31, 0.25, 0.17, 0.1] {
+            assert!((radius(res) - fine).abs() < 1e-4, "{res} Å: {} instead of {fine}", radius(res));
+        }
+    }
+
     /// A single atom in a large cell leaves most of the box empty, so the
     /// shell search has to walk several rings out before it can terminate.
     #[test]
@@ -1056,20 +1157,28 @@ mod tests {
         // 10 A / 0.25 A
         assert_eq!(field.dims(), (40, 40, 40));
 
-        // Shear b within the ab plane. The (100) planes are spanned by b and
-        // c, so tilting b tilts them: d_a = V / |b x c| = 1000 / sqrt(100^2 +
-        // 60^2) = 8.575 A, needing 35 divisions rather than the 40 that |a| =
-        // 10 A would ask for. d_b and d_c are untouched at 10 A.
+        // Shear b within the ab plane, by less than half of a: the cell is
+        // still the lattice's shortest. The (100) planes are spanned by b and
+        // c, so tilting b tilts them: d_a = V / |b x c| = 1000 / (10 x
+        // sqrt(100 + 16)) = 9.285 A, needing 38 divisions rather than the 40
+        // that |a| = 10 A would ask for. d_b and d_c are untouched at 10 A.
         let sheared = structure(
-            [[10.0, 0.0, 0.0], [6.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            [[10.0, 0.0, 0.0], [4.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
             &[[0.0, 0.0, 0.0]],
         );
         let field = calculate_distance_field(&sheared, VoidConfig::geometric()).unwrap();
         assert_eq!(
             field.dims(),
-            (35, 40, 40),
+            (38, 40, 40),
             "divisions must follow interplanar spacings, not edge lengths"
         );
+
+        // Sheared by three whole cells it is the cubic crystal again.
+        let same = structure(
+            [[10.0, 0.0, 0.0], [30.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            &[[0.0, 0.0, 0.0]],
+        );
+        assert_eq!(calculate_distance_field(&same, VoidConfig::geometric()).unwrap().dims(), (40, 40, 40));
     }
 
     /// A cancelled sweep must report cancellation rather than a half-filled

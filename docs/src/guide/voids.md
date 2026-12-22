@@ -9,7 +9,7 @@ This module performs geometric analysis to identify empty space within the cryst
 The analysis does not rely on Voronoi decomposition but rather a robust **Grid Probe Method**.
 
 ### 1. Grid Generation
-A regular fractional grid is superimposed over the unit cell. The configured value is a target grid spacing in Å; the engine default is 0.25 Å and the UI initially uses 0.3 Å. The number of divisions along each axis comes from the *interplanar* spacings ($d_a = V / |b \times c|$, and cyclic), so the configured value is the perpendicular sample spacing whatever the cell shape — for an orthogonal cell $d_a = |a|$.
+A regular fractional grid is superimposed over the unit cell. The configured value is a target grid spacing in Å; the engine default is 0.25 Å and the UI initially uses 0.3 Å. The number of divisions along each axis comes from the *interplanar* spacings ($d_a = V / |b \times c|$, and cyclic), so the configured value is the perpendicular sample spacing whatever the cell shape — for an orthogonal cell $d_a = |a|$. A sheared cell is sampled through the shortest cell of the same lattice, so the result does not depend on which cell describes the crystal; positions are given in your cell.
 $$P_{grid} = u \cdot a + v \cdot b + w \cdot c \quad \text{where } u,v,w \in [0, 1]$$
 
 ### 2. Distance Field Calculation
@@ -22,7 +22,7 @@ A geometric probe (representing a gas molecule or ion) with radius $R_{probe}$ i
 $$D_{surf} > R_{probe}$$
 
 ### 4. Largest-Sphere Search
-The implementation tracks the sampled point with the greatest clearance from every atomic surface, then refines it off the grid with a compass search on the continuous distance function. A pattern search is used rather than a gradient step because several atoms are equidistant at a maximum, so the gradient is discontinuous there. The reported radius is therefore *not* quantized by the grid spacing — which matters, because at 0.25 Å the quantization error is wide enough to straddle Li$^+$ (0.76 Å) and Mg$^{2+}$ (0.72 Å).
+The implementation takes every sampled maximum that could still turn out to be the largest, and refines each off the grid on the continuous distance function. Each step moves away from all the nearest atoms at once, until they surround the point. The radius is therefore the same on a coarse grid as on a fine one; the void fraction is a count of grid points and does depend on the spacing (try a finer one to see how much).
 
 It reports that single global maximum as `max_sphere_center`; it does not cluster connected void regions into separate cavities.
 
@@ -44,7 +44,7 @@ Read the output as a screen to run *before* a DFT/NEB calculation, never as a su
 ## Performance
 Sampling the distance field is the whole cost of the analysis, and both the void numbers and the site list come out of a single sweep rather than two.
 
-Each atom is expanded into its 27 periodic images once, up front, so the minimum-image search disappears from the inner loop, and a uniform cell list reduces that loop to a local neighbourhood scan whose cost does not grow with the number of atoms. On an 18-core machine a 216-atom cell at $0.15\,\text{\AA}$ takes about 80 ms whether it is orthogonal or sheared; a 1000-atom cell over 25M grid points takes about 1.1 s.
+Each atom is expanded into its nearby periodic images once, up front, so the minimum-image search disappears from the inner loop, and a uniform cell list reduces that loop to a local neighbourhood scan whose cost does not grow with the number of atoms. On an 18-core machine a 216-atom cell at $0.15\,\text{\AA}$ takes about 80 ms whether it is orthogonal or sheared; a 1000-atom cell over 25M grid points takes about 1.1 s.
 
 The sweep runs on a worker thread, so the window stays responsive, and it is cancelled if you start another before it finishes.
 

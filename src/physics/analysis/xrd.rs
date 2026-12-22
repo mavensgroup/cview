@@ -109,17 +109,18 @@ pub fn calculate_pattern(structure: &Structure, settings: &XRDSettings) -> Vec<X
     // silently truncates large cells anisotropically.
     let theta_max = (settings.max_2theta / 2.0).to_radians();
     let g_max = 2.0 * theta_max.sin() / settings.wavelength;
-    const MAX_RANGE: i32 = 50;
     let range_of = |a: &Vector3<f64>| ((g_max * a.norm()).ceil() as i32 + 1).max(1);
     let (want_h, want_k, want_l) = (range_of(&a1), range_of(&a2), range_of(&a3));
-    let (range_h, range_k, range_l) = (
-        want_h.min(MAX_RANGE),
-        want_k.min(MAX_RANGE),
-        want_l.min(MAX_RANGE),
-    );
-    // The cap guards against a runaway loop on pathological cells, but it
-    // truncates the pattern — say so instead of failing silently.
-    if want_h > MAX_RANGE || want_k > MAX_RANGE || want_l > MAX_RANGE {
+    // A guard against a runaway loop on huge cells. It limits the number of
+    // reflections tried, not each index: a slab with a long c needs a large
+    // l but few h and k.
+    const MAX_RANGE: i32 = 50;
+    const MAX_TRIED: f64 = 101.0 * 101.0 * 101.0;
+    let tried: f64 = [want_h, want_k, want_l].iter().map(|n| 2.0 * *n as f64 + 1.0).product();
+    let cap = if tried > MAX_TRIED { MAX_RANGE } else { i32::MAX };
+    let (range_h, range_k, range_l) = (want_h.min(cap), want_k.min(cap), want_l.min(cap));
+    // The cap truncates the pattern — say so instead of failing silently.
+    if (range_h, range_k, range_l) != (want_h, want_k, want_l) {
         console::log_warn(&format!(
             "XRD: hkl enumeration capped at ±{MAX_RANGE} (cell would need ±{}); high-angle peaks will be missing from the pattern",
             want_h.max(want_k).max(want_l)
@@ -521,6 +522,21 @@ mod tests {
                 sin_theta
             );
             assert!(p.two_theta >= settings.min_2theta && p.two_theta <= settings.max_2theta);
+        }
+    }
+
+    /// A long, thin cell: twice the cell along c, the same pattern.
+    #[test]
+    fn long_cells_keep_their_high_angle_peaks() {
+        let c = 40.0;
+        let layer = |z: f64| vec![("Ti", [0.0, 0.0, z]), ("C", [1.5, 1.5, z + 1.1]), ("Ti", [0.0, 0.0, z + 2.3])];
+        let one = make_structure([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, c]], layer(0.0));
+        let two = make_structure([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 2.0 * c]], [layer(0.0), layer(c)].concat());
+        let settings = XRDSettings::default();
+        let (p, q) = (calculate_pattern(&one, &settings), calculate_pattern(&two, &settings));
+        assert_eq!(p.len(), q.len());
+        for (p, q) in p.iter().zip(&q) {
+            assert!((p.two_theta - q.two_theta).abs() < 1e-6 && (p.intensity - q.intensity).abs() < 1e-6, "{p:?} {q:?}");
         }
     }
 }

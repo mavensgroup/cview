@@ -194,19 +194,19 @@ pub fn pair_distances(
         return None;
     }
     let lat = structure.lattice;
-    let shifts: Vec<[f64; 3]> = if structure.is_periodic {
-        let mut v = Vec::with_capacity(27);
-        for i in -1..=1 {
-            for j in -1..=1 {
-                for k in -1..=1 {
-                    v.push([i as f64, j as f64, k as f64]);
-                }
+    let basis = crate::utils::linalg::lattice_to_matrix3(lat).transpose();
+    let inverse = basis.try_inverse().filter(|_| structure.is_periodic);
+    // As many cells as the cutoff reaches: more than one each way in a
+    // small or a sheared cell.
+    let [ra, rb, rc] = inverse.map_or([0; 3], |_| crate::utils::geometry::image_ranges(&basis, cutoff));
+    let mut shifts: Vec<[f64; 3]> = Vec::new();
+    for i in -ra..=ra {
+        for j in -rb..=rb {
+            for k in -rc..=rc {
+                shifts.push([i as f64, j as f64, k as f64]);
             }
         }
-        v
-    } else {
-        vec![[0.0; 3]]
-    };
+    }
     let offsets: Vec<[f64; 3]> = shifts
         .iter()
         .map(|s| crate::utils::linalg::frac_to_cart(*s, lat))
@@ -217,7 +217,13 @@ pub fn pair_distances(
     for i in 0..n {
         let pi = structure.atoms[i].position;
         for j in i..n {
-            let pj = structure.atoms[j].position;
+            let mut pj = structure.atoms[j].position;
+            // The image of j next to i, which the ranges count from.
+            if let Some(inv) = &inverse {
+                let d = nalgebra::Vector3::from(pj) - nalgebra::Vector3::from(pi);
+                let near = nalgebra::Vector3::from(pi) + d - basis * (inv * d).map(f64::round);
+                pj = near.into();
+            }
             for (s, o) in shifts.iter().zip(&offsets) {
                 // i == j: count each image pair once (one of ±shift) and skip
                 // the atom itself.
@@ -320,5 +326,14 @@ mod tests {
         assert_eq!(v.len(), 3);
         assert_eq!(count_in_range(v, 0.0, 3.4), 3);
         assert_eq!(count_in_range(v, 0.0, 3.3), 0);
+
+        // The same crystal in a sheared cell, and a longer cutoff: 6 + 12 + 8
+        // + 6 neighbours up to 2a, half of them counted.
+        let mut sheared = s.clone();
+        sheared.lattice = [[3.35, 0.0, 0.0], [10.05, 3.35, 0.0], [6.7, 6.7, 3.35]];
+        for s in [&s, &sheared] {
+            assert_eq!(pair_distances(s, 3.5).unwrap()[&pair_key("Po", "Po")].len(), 3);
+            assert_eq!(pair_distances(s, 6.8).unwrap()[&pair_key("Po", "Po")].len(), 16);
+        }
     }
 }

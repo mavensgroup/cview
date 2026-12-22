@@ -146,27 +146,7 @@ pub fn find_sites_cancellable(
                         continue;
                     }
 
-                    let mut is_max = true;
-                    'neighbors: for dk in -1..=1 {
-                        for dj in -1..=1 {
-                            for di in -1..=1 {
-                                if di == 0 && dj == 0 && dk == 0 {
-                                    continue;
-                                }
-                                if field.at(
-                                    i as isize + di,
-                                    j as isize + dj,
-                                    k as isize + dk,
-                                ) > centre
-                                {
-                                    is_max = false;
-                                    break 'neighbors;
-                                }
-                            }
-                        }
-                    }
-
-                    if is_max {
+                    if field.is_peak(i, j, k) {
                         local.push((i, j, k));
                     }
                 }
@@ -197,21 +177,14 @@ pub fn find_sites_cancellable(
     let mut dsu = DisjointSet::new(candidates.len());
 
     for (id, &(i, j, k)) in candidates.iter().enumerate() {
-        for dk in -1..=1 {
-            for dj in -1..=1 {
-                for di in -1..=1 {
-                    if di == 0 && dj == 0 && dk == 0 {
-                        continue;
-                    }
-                    let key = (
-                        (i as isize + di).rem_euclid(inx) as usize,
-                        (j as isize + dj).rem_euclid(iny) as usize,
-                        (k as isize + dk).rem_euclid(inz) as usize,
-                    );
-                    if let Some(&other) = index_of.get(&key) {
-                        dsu.union(id, other);
-                    }
-                }
+        for n in 0..27isize {
+            let key = (
+                (i as isize + n % 3 - 1).rem_euclid(inx) as usize,
+                (j as isize + n / 3 % 3 - 1).rem_euclid(iny) as usize,
+                (k as isize + n / 9 - 1).rem_euclid(inz) as usize,
+            );
+            if let Some(&other) = index_of.get(&key) {
+                dsu.union(id, other);
             }
         }
     }
@@ -258,21 +231,21 @@ pub fn find_sites_cancellable(
     }
 
     let mut sites: Vec<InterstitialSite> = Vec::new();
+    let mut kept: Vec<Vector3<f64>> = Vec::new();
 
     for (frac, radius) in refined {
         if radius < search.min_radius {
             continue;
         }
 
-        let duplicate = sites.iter().any(|s| {
-            field.min_image_distance(frac, Vector3::from(s.frac)) < merge_tol
-        });
+        let duplicate = kept.iter().any(|s| field.min_image_distance(frac, *s) < merge_tol);
 
         if duplicate {
             continue;
         }
 
-        let cart = field.to_cart(frac);
+        kept.push(frac);
+        let (frac, cart) = field.to_cell(frac);
         sites.push(InterstitialSite {
             frac: [frac.x, frac.y, frac.z],
             cart: [cart.x, cart.y, cart.z],
@@ -434,6 +407,23 @@ mod tests {
 
     /// `min_radius` is applied after refinement and must cut the smaller
     /// family without disturbing the larger one.
+    /// One octahedral and two tetrahedral holes per atom, from the primitive
+    /// cell and from sheared descriptions of the same crystal.
+    #[test]
+    fn sites_do_not_depend_on_the_cell_chosen() {
+        let h = A / 2.0;
+        let (a, b, c) = ([0.0, h, h], [h, 0.0, h], [h, h, 0.0]);
+        let sum = |x: [f64; 3], y: [f64; 3], n: f64| [0, 1, 2].map(|i| x[i] + n * y[i]);
+        for lattice in [[a, b, c], [a, sum(b, a, 3.0), c], [a, sum(b, a, -4.0), sum(c, b, 3.0)]] {
+            let mut s = cell(&[[0.0; 3]]);
+            s.lattice = lattice;
+            let sites = sites_of(&s);
+            let r = na_radius();
+            let near = |x: f64| sites.iter().filter(|s| (s.radius - x).abs() < 1e-3).count();
+            assert_eq!((sites.len(), near(A / 2.0 - r), near(A * 3f64.sqrt() / 4.0 - r)), (3, 1, 2), "{lattice:?}");
+        }
+    }
+
     #[test]
     fn min_radius_filters_the_smaller_family() {
         let fcc = cell(&[

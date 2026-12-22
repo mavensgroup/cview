@@ -204,7 +204,14 @@ fn oblique_note(lat: &[[f64; 3]; 3], i: usize, j: usize) -> String {
 // Fractional axis slice extraction
 // ---------------------------------------------------------------------------
 
-/// Extract a 2D density slice from volumetric data.
+/// Extract a 2D density slice from volumetric data, `position` (0 to 1)
+/// along the axis across it. Between two grid planes the values are
+/// interpolated, as on an (hkl) plane.
+///
+/// Grid point i of n lies at i/n, so the last one stops a step short of the
+/// cell's far edge. The slice ends with a copy of the first row and column
+/// (the periodic image), so its first and last samples lie on the edges and
+/// positions, isolines and atoms share one scale.
 pub fn extract_slice(
     chgcar: &ChgcarData,
     channel: DensityChannel,
@@ -213,75 +220,39 @@ pub fn extract_slice(
     normalize: bool,
 ) -> Option<DensitySlice> {
     let density = get_channel_data(chgcar, channel, normalize)?;
-    let [nx, ny, nz] = chgcar.grid;
+    let n = chgcar.grid;
     let lat = &chgcar.lattice;
-
-    let position = position.clamp(0.0, 1.0 - 1e-9);
-
-    let (n_rows, n_cols, data, x_label, y_label, x_ext, y_ext, annotation) = match plane {
-        SlicePlane::XY => {
-            let iz = ((position * nz as f64) as usize).min(nz - 1);
-            let mut grid = vec![vec![0.0f64; nx]; ny];
-            for iy in 0..ny {
-                for ix in 0..nx {
-                    grid[iy][ix] = density[chgcar.index(ix, iy, iz)];
-                }
-            }
-            let ann = format!("(001) z = {:.3}{}", position, oblique_note(lat, 0, 1));
-            (
-                ny,
-                nx,
-                grid,
-                "a (Å)".to_string(),
-                "b (Å)".to_string(),
-                lattice_length(lat, 0),
-                lattice_length(lat, 1),
-                ann,
-            )
-        }
-        SlicePlane::XZ => {
-            let iy = ((position * ny as f64) as usize).min(ny - 1);
-            let mut grid = vec![vec![0.0f64; nx]; nz];
-            for iz in 0..nz {
-                for ix in 0..nx {
-                    grid[iz][ix] = density[chgcar.index(ix, iy, iz)];
-                }
-            }
-            let ann = format!("(010) y = {:.3}{}", position, oblique_note(lat, 0, 2));
-            (
-                nz,
-                nx,
-                grid,
-                "a (Å)".to_string(),
-                "c (Å)".to_string(),
-                lattice_length(lat, 0),
-                lattice_length(lat, 2),
-                ann,
-            )
-        }
-        SlicePlane::YZ => {
-            let ix = ((position * nx as f64) as usize).min(nx - 1);
-            let mut grid = vec![vec![0.0f64; ny]; nz];
-            for iz in 0..nz {
-                for iy in 0..ny {
-                    grid[iz][iy] = density[chgcar.index(ix, iy, iz)];
-                }
-            }
-            let ann = format!("(100) x = {:.3}{}", position, oblique_note(lat, 1, 2));
-            (
-                nz,
-                ny,
-                grid,
-                "b (Å)".to_string(),
-                "c (Å)".to_string(),
-                lattice_length(lat, 1),
-                lattice_length(lat, 2),
-                ann,
-            )
-        }
+    let position = position.clamp(0.0, 1.0);
+    // The axis across the slice, and those along its columns and rows.
+    let (across, cx, cy, index, name) = match plane {
+        SlicePlane::XY => (2, 0, 1, "001", "z"),
+        SlicePlane::XZ => (1, 0, 2, "010", "y"),
+        SlicePlane::YZ => (0, 1, 2, "100", "x"),
     };
-
+    let at = position * n[across] as f64;
+    let below = at.floor();
+    let t = at - below;
+    let (k0, k1) = (below as usize % n[across], (below as usize + 1) % n[across]);
+    let value = |ix: usize, iy: usize, k: usize| {
+        let mut g = [0; 3];
+        (g[cx], g[cy], g[across]) = (ix, iy, k);
+        density[chgcar.index(g[0], g[1], g[2])]
+    };
+    let (n_cols, n_rows) = (n[cx] + 1, n[cy] + 1);
+    let data: Vec<Vec<f64>> = (0..n_rows)
+        .map(|row| {
+            (0..n_cols)
+                .map(|col| {
+                    let (ix, iy) = (col % n[cx], row % n[cy]);
+                    let v = value(ix, iy, k0);
+                    // On a grid plane the file's own values, untouched.
+                    if t < 1e-9 { v } else { v * (1.0 - t) + value(ix, iy, k1) * t }
+                })
+                .collect()
+        })
+        .collect();
     let (data_min, data_max) = compute_min_max(&data);
+    const AXES: [&str; 3] = ["a (Å)", "b (Å)", "c (Å)"];
 
     Some(DensitySlice {
         data,
@@ -291,11 +262,11 @@ pub fn extract_slice(
         data_max,
         plane,
         position,
-        x_label,
-        y_label,
-        x_extent_ang: x_ext,
-        y_extent_ang: y_ext,
-        plane_annotation: annotation,
+        x_label: AXES[cx].to_string(),
+        y_label: AXES[cy].to_string(),
+        x_extent_ang: lattice_length(lat, cx),
+        y_extent_ang: lattice_length(lat, cy),
+        plane_annotation: format!("({index}) {name} = {position:.3}{}", oblique_note(lat, cx, cy)),
         cell_boundary_uv: Vec::new(),
     })
 }
@@ -313,11 +284,15 @@ pub fn project_atoms_fractional(
     tolerance: f64,
 ) -> Vec<ProjectedAtom> {
     let lat = &chgcar.lattice;
-    let perp_length = match plane {
-        SlicePlane::XY => lattice_length(lat, 2),
-        SlicePlane::XZ => lattice_length(lat, 1),
-        SlicePlane::YZ => lattice_length(lat, 0),
+    // From one lattice plane to the next: shorter than the axis across them
+    // when that axis is oblique.
+    let across = match plane {
+        SlicePlane::XY => 2,
+        SlicePlane::XZ => 1,
+        SlicePlane::YZ => 0,
     };
+    let area = lattice_vec(lat, (across + 1) % 3).cross(&lattice_vec(lat, (across + 2) % 3)).norm();
+    let perp_length = chgcar.cell_volume() / area.max(1e-12);
 
     chgcar
         .atoms
@@ -354,6 +329,96 @@ pub fn project_atoms_fractional(
 // HKL plane slice — aspect-aware grid
 // ---------------------------------------------------------------------------
 
+/// An (h k l) plane through the cell: every point of it is
+/// `normal·d + u·a + v·b` for in-plane coordinates (a, b) in Å.
+struct HklPlane {
+    normal: Vector3<f64>,
+    u: Vector3<f64>,
+    v: Vector3<f64>,
+    d: f64,
+    /// Where the plane cuts the cell's edges, as (a, b).
+    outline: Vec<(f64, f64)>,
+    /// The rectangle drawn: a from `min.0`, b from `min.1`, over `size`.
+    min: (f64, f64),
+    size: (f64, f64),
+    /// Columns are the lattice vectors: fractional → Cartesian.
+    to_cart: Matrix3<f64>,
+    to_frac: Matrix3<f64>,
+}
+
+impl HklPlane {
+    /// `offset` ∈ [0, 1] sweeps the plane along its normal across the cell.
+    fn new(lat: &[[f64; 3]; 3], hkl: [i32; 3], offset: f64) -> Option<HklPlane> {
+        if hkl == [0; 3] {
+            return None;
+        }
+        let to_cart = lattice_to_mat3(lat).transpose();
+        let to_frac = to_cart.try_inverse()?;
+        // Reciprocal lattice vectors are the rows of `to_frac`.
+        let normal = (to_frac.transpose() * Vector3::new(hkl[0] as f64, hkl[1] as f64, hkl[2] as f64)).normalize();
+        // Two orthonormal in-plane vectors
+        let seed = if normal.x.abs() <= normal.y.abs() && normal.x.abs() <= normal.z.abs() {
+            Vector3::x()
+        } else if normal.y.abs() <= normal.z.abs() {
+            Vector3::y()
+        } else {
+            Vector3::z()
+        };
+        let u = normal.cross(&seed).normalize();
+        let v = normal.cross(&u);
+
+        let corner = |i: usize| to_cart * Vector3::new((i & 1) as f64, (i >> 1 & 1) as f64, (i >> 2 & 1) as f64);
+        let corners: Vec<Vector3<f64>> = (0..8).map(corner).collect();
+        let (lo, hi) = corners.iter().map(|p| p.dot(&normal)).fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+        let d = lo + offset.clamp(0.0, 1.0) * (hi - lo);
+
+        // The cell's edges join corners that differ in one coordinate.
+        let mut outline: Vec<(f64, f64)> = Vec::new();
+        for i in 0..8usize {
+            for axis in [1usize, 2, 4].into_iter().filter(|a| i & a == 0) {
+                let (p0, p1) = (corners[i], corners[i | axis]);
+                let step = (p1 - p0).dot(&normal);
+                if step.abs() < 1e-12 {
+                    continue;
+                }
+                let t = (d - p0.dot(&normal)) / step;
+                if (-1e-6..=1.0 + 1e-6).contains(&t) {
+                    let p = p0 + (p1 - p0) * t.clamp(0.0, 1.0);
+                    outline.push((p.dot(&u), p.dot(&v)));
+                }
+            }
+        }
+        outline.sort_by(|a, b| a.0.total_cmp(&b.0));
+        outline.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
+
+        // The rectangle fits the outline (with a sliver of margin), or the
+        // whole cell where the plane only touches it.
+        let (points, margin) = if outline.len() >= 3 {
+            (outline.clone(), 0.005)
+        } else {
+            (corners.iter().map(|p| (p.dot(&u), p.dot(&v))).collect(), 0.0)
+        };
+        let range = |x: Vec<f64>| {
+            let (lo, hi) = x.iter().fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+            (lo - margin * (hi - lo), (hi - lo) * (1.0 + 2.0 * margin))
+        };
+        let (min_a, size_a) = range(points.iter().map(|p| p.0).collect());
+        let (min_b, size_b) = range(points.iter().map(|p| p.1).collect());
+        Some(HklPlane { normal, u, v, d, outline, min: (min_a, min_b), size: (size_a, size_b), to_cart, to_frac })
+    }
+
+    /// In-plane coordinates as fractions of the rectangle drawn.
+    fn normalised(&self, a: f64, b: f64) -> (f64, f64) {
+        let part = |x: f64, min: f64, size: f64| if size.abs() > 1e-12 { (x - min) / size } else { 0.5 };
+        (part(a, self.min.0, self.size.0), part(b, self.min.1, self.size.1))
+    }
+
+    /// The point of the plane at fractions (x, y) of the rectangle.
+    fn point(&self, x: f64, y: f64) -> Vector3<f64> {
+        self.normal * self.d + self.u * (self.min.0 + x * self.size.0) + self.v * (self.min.1 + y * self.size.1)
+    }
+}
+
 /// Extract a 2D density slice through an arbitrary (h k l) Miller plane.
 ///
 /// `offset` ∈ [0,1] sweeps the plane along its normal across the unit cell.
@@ -367,196 +432,42 @@ pub fn extract_slice_hkl(
 ) -> Option<DensitySlice> {
     let density = get_channel_data(chgcar, channel, normalize)?;
     let [nx, ny, nz] = chgcar.grid;
-    let lat = &chgcar.lattice;
-
-    let lat_mat = lattice_to_mat3(lat);
-    let inv_lat = lat_mat.try_inverse()?;
-
-    // Reciprocal lattice vectors = columns of inv_lat
-    let a_star = Vector3::new(inv_lat[(0, 0)], inv_lat[(1, 0)], inv_lat[(2, 0)]);
-    let b_star = Vector3::new(inv_lat[(0, 1)], inv_lat[(1, 1)], inv_lat[(2, 1)]);
-    let c_star = Vector3::new(inv_lat[(0, 2)], inv_lat[(1, 2)], inv_lat[(2, 2)]);
-
-    let h = hkl[0] as f64;
-    let k = hkl[1] as f64;
-    let l = hkl[2] as f64;
-    if h == 0.0 && k == 0.0 && l == 0.0 {
-        return None;
-    }
-
-    // Plane normal in Cartesian space
-    let n_raw = h * a_star + k * b_star + l * c_star;
-    let n = n_raw.normalize();
-
-    // Two orthonormal in-plane vectors
-    let seed = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
-        Vector3::new(1.0, 0.0, 0.0)
-    } else if n.y.abs() <= n.z.abs() {
-        Vector3::new(0.0, 1.0, 0.0)
-    } else {
-        Vector3::new(0.0, 0.0, 1.0)
-    };
-    let u = n.cross(&seed).normalize();
-    let v = n.cross(&u);
-
-    // Plane origin: sweep across cell along n
-    let a_vec = lattice_vec(lat, 0);
-    let b_vec = lattice_vec(lat, 1);
-    let c_vec = lattice_vec(lat, 2);
-    let cell_centre = (a_vec + b_vec + c_vec) * 0.5;
-
-    let corners = [
-        Vector3::zeros(),
-        a_vec,
-        b_vec,
-        c_vec,
-        a_vec + b_vec,
-        a_vec + c_vec,
-        b_vec + c_vec,
-        a_vec + b_vec + c_vec,
-    ];
-    let projs: Vec<f64> = corners.iter().map(|p| p.dot(&n)).collect();
-    let pmin = projs.iter().cloned().fold(f64::INFINITY, f64::min);
-    let pmax = projs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let plane_d = pmin + offset.clamp(0.0, 1.0) * (pmax - pmin);
-    let origin = cell_centre + n * (plane_d - cell_centre.dot(&n));
-
-    // In-plane bounding box — computed from the cell–plane intersection
-    // polygon so the shape always fills the plot area tightly.
-    let cell_edges: [(usize, usize); 12] = [
-        (0, 1),
-        (0, 2),
-        (0, 3),
-        (1, 4),
-        (1, 5),
-        (2, 4),
-        (2, 6),
-        (3, 5),
-        (3, 6),
-        (4, 7),
-        (5, 7),
-        (6, 7),
-    ];
-    // Compute intersection points in raw (u_proj, v_proj) Cartesian coords
-    let mut poly_uv_raw: Vec<(f64, f64)> = Vec::new();
-    for &(i0, i1) in &cell_edges {
-        let p0 = corners[i0];
-        let p1 = corners[i1];
-        let d = p1 - p0;
-        let dn = d.dot(&n);
-        if dn.abs() < 1e-12 {
-            continue;
-        }
-        let t = (plane_d - p0.dot(&n)) / dn;
-        if (-1e-6..=1.0 + 1e-6).contains(&t) {
-            let pt = p0 + d * t.clamp(0.0, 1.0);
-            poly_uv_raw.push((pt.dot(&u), pt.dot(&v)));
-        }
-    }
-    // Dedup
-    poly_uv_raw.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    poly_uv_raw.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
-
-    // Use polygon bounds if we have a valid polygon, else fall back to cell corners
-    let (umin, umax, vmin, vmax) = if poly_uv_raw.len() >= 3 {
-        let pu_min = poly_uv_raw
-            .iter()
-            .map(|p| p.0)
-            .fold(f64::INFINITY, f64::min);
-        let pu_max = poly_uv_raw
-            .iter()
-            .map(|p| p.0)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let pv_min = poly_uv_raw
-            .iter()
-            .map(|p| p.1)
-            .fold(f64::INFINITY, f64::min);
-        let pv_max = poly_uv_raw
-            .iter()
-            .map(|p| p.1)
-            .fold(f64::NEG_INFINITY, f64::max);
-        // Tiny margin so vertices aren't exactly on the edge
-        let mu = (pu_max - pu_min) * 0.005;
-        let mv = (pv_max - pv_min) * 0.005;
-        (pu_min - mu, pu_max + mu, pv_min - mv, pv_max + mv)
-    } else {
-        let uv: Vec<(f64, f64)> = corners.iter().map(|p| (p.dot(&u), p.dot(&v))).collect();
-        let pu_min = uv.iter().map(|&(x, _)| x).fold(f64::INFINITY, f64::min);
-        let pu_max = uv.iter().map(|&(x, _)| x).fold(f64::NEG_INFINITY, f64::max);
-        let pv_min = uv.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
-        let pv_max = uv.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
-        (pu_min, pu_max, pv_min, pv_max)
-    };
-
-    let u_range = umax - umin;
-    let v_range = vmax - vmin;
+    let plane = HklPlane::new(&chgcar.lattice, hkl, offset)?;
 
     // Aspect-aware grid: scale dimensions proportionally to physical extents
     let base_samples = nx.max(ny).max(nz).clamp(64, 512);
-    let max_dim = u_range.max(v_range);
-    let (n_cols, n_rows) = if max_dim.abs() < 1e-12 {
-        (base_samples, base_samples)
-    } else {
-        let nc = ((u_range / max_dim) * base_samples as f64)
-            .round()
-            .max(32.0) as usize;
-        let nr = ((v_range / max_dim) * base_samples as f64)
-            .round()
-            .max(32.0) as usize;
-        (nc.min(512), nr.min(512))
-    };
-
-    let mut grid = vec![vec![0.0f64; n_cols]; n_rows];
-
-    for row in 0..n_rows {
-        let vf = vmin + (row as f64 / (n_rows - 1).max(1) as f64) * v_range;
-        for col in 0..n_cols {
-            let uf = umin + (col as f64 / (n_cols - 1).max(1) as f64) * u_range;
-            let cart = origin + u * uf + v * vf;
-            // Cartesian → fractional with PBC
-            let frac = inv_lat * cart;
-            let fx = frac.x.rem_euclid(1.0);
-            let fy = frac.y.rem_euclid(1.0);
-            let fz = frac.z.rem_euclid(1.0);
-            grid[row][col] = trilinear(&density, nx, ny, nz, fx, fy, fz, chgcar);
+    let max_dim = plane.size.0.max(plane.size.1);
+    let samples = |size: f64| {
+        if max_dim.abs() < 1e-12 {
+            base_samples
+        } else {
+            ((size / max_dim * base_samples as f64).round().max(32.0) as usize).min(512)
         }
-    }
+    };
+    let (n_cols, n_rows) = (samples(plane.size.0), samples(plane.size.1));
 
+    let grid: Vec<Vec<f64>> = (0..n_rows)
+        .map(|row| {
+            let y = row as f64 / (n_rows - 1) as f64;
+            (0..n_cols)
+                .map(|col| {
+                    let f = plane.to_frac * plane.point(col as f64 / (n_cols - 1) as f64, y);
+                    let [fx, fy, fz] = [f.x, f.y, f.z].map(|x| x.rem_euclid(1.0));
+                    trilinear(&density, nx, ny, nz, fx, fy, fz, chgcar)
+                })
+                .collect()
+        })
+        .collect();
     let (data_min, data_max) = compute_min_max(&grid);
-    let annotation = format!("({}{}{}) offset = {:.3}", hkl[0], hkl[1], hkl[2], offset);
 
-    // ── Cell boundary polygon in normalised [0,1] plot coordinates ──
-    let cell_boundary_uv = {
-        // Normalise the raw polygon to the (now tight) u/v sampling range
-        let mut pts: Vec<(f64, f64)> = poly_uv_raw
-            .iter()
-            .map(|&(pu, pv)| {
-                let nu = if u_range.abs() > 1e-12 {
-                    (pu - umin) / u_range
-                } else {
-                    0.5
-                };
-                let nv = if v_range.abs() > 1e-12 {
-                    (pv - vmin) / v_range
-                } else {
-                    0.5
-                };
-                (nu, nv)
-            })
-            .collect();
-        // Sort angularly around centroid
-        if pts.len() >= 3 {
-            let n_pts = pts.len() as f64;
-            let cx = pts.iter().map(|p| p.0).sum::<f64>() / n_pts;
-            let cy = pts.iter().map(|p| p.1).sum::<f64>() / n_pts;
-            pts.sort_by(|a, b| {
-                let aa = (a.1 - cy).atan2(a.0 - cx);
-                let ab = (b.1 - cy).atan2(b.0 - cx);
-                aa.partial_cmp(&ab).unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
-        pts
-    };
+    // The outline in the plot's coordinates, sorted around its centre.
+    let mut cell_boundary_uv: Vec<(f64, f64)> = plane.outline.iter().map(|p| plane.normalised(p.0, p.1)).collect();
+    if cell_boundary_uv.len() >= 3 {
+        let n = cell_boundary_uv.len() as f64;
+        let cx = cell_boundary_uv.iter().map(|p| p.0).sum::<f64>() / n;
+        let cy = cell_boundary_uv.iter().map(|p| p.1).sum::<f64>() / n;
+        cell_boundary_uv.sort_by(|a, b| (a.1 - cy).atan2(a.0 - cx).total_cmp(&(b.1 - cy).atan2(b.0 - cx)));
+    }
 
     Some(DensitySlice {
         data: grid,
@@ -568,161 +479,54 @@ pub fn extract_slice_hkl(
         position: offset,
         x_label: "u (Å)".to_string(),
         y_label: "v (Å)".to_string(),
-        x_extent_ang: u_range,
-        y_extent_ang: v_range,
-        plane_annotation: annotation,
+        x_extent_ang: plane.size.0,
+        y_extent_ang: plane.size.1,
+        plane_annotation: format!("({}{}{}) offset = {:.3}", hkl[0], hkl[1], hkl[2], offset),
         cell_boundary_uv,
     })
 }
 
 /// Project atoms onto an arbitrary HKL plane.
-/// Returns atoms within `tolerance_ang` Å of the plane.
+/// Returns the atoms in the cell within `tolerance_ang` Å of the plane; one
+/// on a face, edge or corner of the cell shows at each of its images there.
 pub fn project_atoms_hkl(
     chgcar: &ChgcarData,
     hkl: [i32; 3],
     offset: f64,
     tolerance_ang: f64,
 ) -> Vec<ProjectedAtom> {
-    let lat = &chgcar.lattice;
-    let lat_mat = lattice_to_mat3(lat);
-    let inv_lat = match lat_mat.try_inverse() {
-        Some(m) => m,
-        None => return Vec::new(),
-    };
-
-    let a_star = Vector3::new(inv_lat[(0, 0)], inv_lat[(1, 0)], inv_lat[(2, 0)]);
-    let b_star = Vector3::new(inv_lat[(0, 1)], inv_lat[(1, 1)], inv_lat[(2, 1)]);
-    let c_star = Vector3::new(inv_lat[(0, 2)], inv_lat[(1, 2)], inv_lat[(2, 2)]);
-
-    let h = hkl[0] as f64;
-    let k = hkl[1] as f64;
-    let l = hkl[2] as f64;
-    if h == 0.0 && k == 0.0 && l == 0.0 {
+    const ON_FACE: f64 = 1e-4;
+    let Some(plane) = HklPlane::new(&chgcar.lattice, hkl, offset) else {
         return Vec::new();
-    }
-
-    let n_raw = h * a_star + k * b_star + l * c_star;
-    let n = n_raw.normalize();
-
-    let seed = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
-        Vector3::new(1.0, 0.0, 0.0)
-    } else if n.y.abs() <= n.z.abs() {
-        Vector3::new(0.0, 1.0, 0.0)
-    } else {
-        Vector3::new(0.0, 0.0, 1.0)
     };
-    let u = n.cross(&seed).normalize();
-    let v = n.cross(&u);
-
-    let a_vec = lattice_vec(lat, 0);
-    let b_vec = lattice_vec(lat, 1);
-    let c_vec = lattice_vec(lat, 2);
-
-    let corners = [
-        Vector3::zeros(),
-        a_vec,
-        b_vec,
-        c_vec,
-        a_vec + b_vec,
-        a_vec + c_vec,
-        b_vec + c_vec,
-        a_vec + b_vec + c_vec,
-    ];
-    let projs: Vec<f64> = corners.iter().map(|p| p.dot(&n)).collect();
-    let pmin = projs.iter().cloned().fold(f64::INFINITY, f64::min);
-    let pmax = projs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let plane_d = pmin + offset.clamp(0.0, 1.0) * (pmax - pmin);
-
-    // In-plane bounding box — tight-fitted to the cell–plane intersection polygon
-    // (must match the bounds used in extract_slice_hkl)
-    let cell_edges: [(usize, usize); 12] = [
-        (0, 1),
-        (0, 2),
-        (0, 3),
-        (1, 4),
-        (1, 5),
-        (2, 4),
-        (2, 6),
-        (3, 5),
-        (3, 6),
-        (4, 7),
-        (5, 7),
-        (6, 7),
-    ];
-    let mut poly_uv: Vec<(f64, f64)> = Vec::new();
-    for &(i0, i1) in &cell_edges {
-        let p0 = corners[i0];
-        let p1 = corners[i1];
-        let d = p1 - p0;
-        let dn = d.dot(&n);
-        if dn.abs() < 1e-12 {
-            continue;
-        }
-        let t = (plane_d - p0.dot(&n)) / dn;
-        if (-1e-6..=1.0 + 1e-6).contains(&t) {
-            let pt = p0 + d * t.clamp(0.0, 1.0);
-            poly_uv.push((pt.dot(&u), pt.dot(&v)));
-        }
-    }
-    poly_uv.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    poly_uv.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
-
-    let (umin, umax, vmin, vmax) = if poly_uv.len() >= 3 {
-        let pu_min = poly_uv.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-        let pu_max = poly_uv
-            .iter()
-            .map(|p| p.0)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let pv_min = poly_uv.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let pv_max = poly_uv
-            .iter()
-            .map(|p| p.1)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let mu = (pu_max - pu_min) * 0.005;
-        let mv = (pv_max - pv_min) * 0.005;
-        (pu_min - mu, pu_max + mu, pv_min - mv, pv_max + mv)
-    } else {
-        let uv: Vec<(f64, f64)> = corners.iter().map(|p| (p.dot(&u), p.dot(&v))).collect();
-        let pu_min = uv.iter().map(|&(x, _)| x).fold(f64::INFINITY, f64::min);
-        let pu_max = uv.iter().map(|&(x, _)| x).fold(f64::NEG_INFINITY, f64::max);
-        let pv_min = uv.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
-        let pv_max = uv.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
-        (pu_min, pu_max, pv_min, pv_max)
-    };
-    let u_range = umax - umin;
-    let v_range = vmax - vmin;
-
-    chgcar
-        .atoms
-        .iter()
-        .filter_map(|atom| {
-            let f = atom.frac_coords;
-            let cart = lat_mat * Vector3::new(f[0], f[1], f[2]);
-            let dist = (cart.dot(&n) - plane_d).abs();
-            if dist <= tolerance_ang {
-                let pu = cart.dot(&u);
-                let pv = cart.dot(&v);
-                let x_norm = if u_range.abs() > 1e-12 {
-                    (pu - umin) / u_range
-                } else {
-                    0.5
-                };
-                let y_norm = if v_range.abs() > 1e-12 {
-                    (pv - vmin) / v_range
-                } else {
-                    0.5
-                };
-                Some(ProjectedAtom {
-                    x: x_norm,
-                    y: y_norm,
-                    element: atom.element.clone(),
-                    distance_ang: dist,
-                })
+    let mut out = Vec::new();
+    for atom in &chgcar.atoms {
+        // Each coordinate's values inside the closed cell.
+        let inside = |x: f64| -> Vec<f64> {
+            let x = x.rem_euclid(1.0);
+            if x < ON_FACE {
+                vec![x, x + 1.0]
+            } else if x > 1.0 - ON_FACE {
+                vec![x - 1.0, x]
             } else {
-                None
+                vec![x]
             }
-        })
-        .collect()
+        };
+        let [fx, fy, fz] = atom.frac_coords.map(inside);
+        for &x in &fx {
+            for &y in &fy {
+                for &z in &fz {
+                    let cart = plane.to_cart * Vector3::new(x, y, z);
+                    let distance_ang = (cart.dot(&plane.normal) - plane.d).abs();
+                    if distance_ang <= tolerance_ang {
+                        let (x, y) = plane.normalised(cart.dot(&plane.u), cart.dot(&plane.v));
+                        out.push(ProjectedAtom { x, y, element: atom.element.clone(), distance_ang });
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -956,4 +760,119 @@ fn trilinear(
     let c0 = c00 * (1.0 - ty) + c10 * ty;
     let c1 = c01 * (1.0 - ty) + c11 * ty;
     c0 * (1.0 - tz) + c1 * tz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::chgcar::ChgcarAtom;
+
+    const CELLS: [[[f64; 3]; 3]; 3] = [
+        [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        [[4.0, 0.0, 0.0], [-2.0, 3.4641016, 0.0], [0.0, 0.0, 6.0]],
+        [[4.0, 0.3, 0.1], [1.2, 4.5, 0.2], [0.7, 1.1, 5.5]],
+    ];
+
+    /// A Gaussian of height 1 on an atom at `f`, periodic.
+    fn peak(lattice: [[f64; 3]; 3], f: [f64; 3]) -> ChgcarData {
+        let n = [40, 44, 48];
+        let m = lattice_to_mat3(&lattice).transpose();
+        let near = crate::utils::geometry::NearestImage::new(&m).unwrap();
+        let mut charge_total = Vec::new();
+        for k in 0..n[2] {
+            for j in 0..n[1] {
+                for i in 0..n[0] {
+                    let g = Vector3::new(i as f64 / n[0] as f64, j as f64 / n[1] as f64, k as f64 / n[2] as f64);
+                    let r = near.shortest(m * (g - Vector3::from(f)));
+                    charge_total.push((-r.norm_squared() / 0.25).exp());
+                }
+            }
+        }
+        ChgcarData {
+            lattice,
+            grid: n,
+            charge_total,
+            charge_mag: None,
+            spin_polarized: false,
+            atoms: vec![ChgcarAtom { element: "X".into(), frac_coords: f }],
+            species: vec!["X".into()],
+        }
+    }
+
+    /// The slice's value at plot coordinates (x, y), as the heatmap draws it.
+    fn drawn(s: &DensitySlice, x: f64, y: f64) -> f64 {
+        let (gx, gy) = (x * (s.n_cols - 1) as f64, y * (s.n_rows - 1) as f64);
+        let (i, j) = ((gx as usize).min(s.n_cols - 2), (gy as usize).min(s.n_rows - 2));
+        let (t, u) = (gx - i as f64, gy - j as f64);
+        (1.0 - u) * ((1.0 - t) * s.data[j][i] + t * s.data[j][i + 1]) + u * ((1.0 - t) * s.data[j + 1][i] + t * s.data[j + 1][i + 1])
+    }
+
+    #[test]
+    fn hkl_slices_draw_the_density_where_the_atoms_are() {
+        for lattice in CELLS {
+            // Planes through the cell's centre (offset 1/2), an atom on each.
+            for (hkl, f) in [
+                ([0, 0, 1], [0.3, 0.2, 0.5]),
+                ([1, 0, 0], [0.5, 0.2, 0.35]),
+                ([1, 1, 0], [0.3, 0.7, 0.35]),
+                ([1, 1, 1], [0.35, 0.25, 0.9]),
+                ([2, -1, 1], [0.3, 0.2, 0.6]),
+            ] {
+                let c = peak(lattice, f);
+                let s = extract_slice_hkl(&c, DensityChannel::Total, hkl, 0.5, false).unwrap();
+                let atoms = project_atoms_hkl(&c, hkl, 0.5, 0.01);
+                assert_eq!(atoms.len(), 1, "{lattice:?} {hkl:?}: the atom lies on the plane");
+                let v = drawn(&s, atoms[0].x, atoms[0].y);
+                assert!(v > 0.93, "{lattice:?} {hkl:?}: density {v} at the atom, its peak is 1");
+            }
+        }
+    }
+
+    #[test]
+    fn hkl_slices_keep_distances() {
+        // The peak's half-height contour is a circle in the plane: its width
+        // along the plot's two axes, in Å, is the same.
+        let c = peak(CELLS[2], [0.35, 0.25, 0.9]);
+        let s = extract_slice_hkl(&c, DensityChannel::Total, [1, 1, 1], 0.5, false).unwrap();
+        let iso = &extract_isolines(&s, &[0.5])[0];
+        let atom = &project_atoms_hkl(&c, [1, 1, 1], 0.5, 0.01)[0];
+        let want = (0.25 * std::f64::consts::LN_2).sqrt();
+        let r: Vec<f64> = iso
+            .segments
+            .iter()
+            .map(|(p, _)| ((p.0 - atom.x) * s.x_extent_ang).hypot((p.1 - atom.y) * s.y_extent_ang))
+            .filter(|r| *r < 1.0)
+            .collect();
+        assert!(r.len() > 20 && r.iter().all(|r| (r - want).abs() < 0.04), "radii {r:?}, expected {want}");
+    }
+
+    #[test]
+    fn an_atom_on_a_corner_shows_at_every_corner() {
+        let c = peak(CELLS[0], [0.0; 3]);
+        assert_eq!(project_atoms_hkl(&c, [0, 0, 1], 0.0, 0.01).len(), 4);
+        assert_eq!(project_atoms_hkl(&c, [0, 0, 1], 1.0, 0.01).len(), 4);
+    }
+
+    #[test]
+    fn axis_slices_lie_at_their_position_and_span_the_cell() {
+        // ρ = cos 2πx + cos 2πz on a coarse grid.
+        let n = [10, 4, 10];
+        let wave = |k: usize, n: usize| (std::f64::consts::TAU * k as f64 / n as f64).cos();
+        let mut c = peak(CELLS[0], [0.5; 3]);
+        c.grid = n;
+        c.charge_total = (0..n[0] * n[1] * n[2]).map(|q| wave(q % 10, 10) + wave(q / 40, 10)).collect();
+        let slice = |p: f64| extract_slice(&c, DensityChannel::Total, SlicePlane::XY, p, false).unwrap();
+        // 0.7 × 10 is 6.999…: still grid plane 7, exactly.
+        let s = slice(0.7);
+        assert!((s.data[0][3] - (wave(3, 10) + wave(7, 10))).abs() < 1e-8);
+        // Between planes, between their values.
+        let s = slice(0.75);
+        assert!((s.data[0][0] - (1.0 + 0.5 * (wave(7, 10) + wave(8, 10)))).abs() < 1e-12);
+        // x = 1/2 is drawn halfway, and both edges are the same point.
+        assert_eq!((s.n_cols, s.n_rows), (11, 5));
+        assert_eq!(s.data[0][0], s.data[0][10]);
+        let mid = drawn(&slice(0.0), 0.5, 0.0);
+        assert!(mid.abs() < 1e-12, "cos π + cos 0 = 0, got {mid}");
+        assert_eq!(slice(1.0).data, slice(0.0).data);
+    }
 }

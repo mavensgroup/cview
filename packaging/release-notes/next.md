@@ -4,3 +4,26 @@
   background, so the window stays usable on a large cell. For more than 500
   atoms they wait for **Find Space Group** / **Find Band Path**, because the
   search can take minutes there and cannot be stopped once started.
+
+### Fixed: numbers that were wrong
+
+- **Charge density, Miller-plane slices:** the density was drawn shifted
+  within the plane (by half the cell in a cubic crystal), so it did not lie
+  under its atoms, and in cells that are not orthogonal the wrong plane was
+  sampled. Figures and `.npy` data exported from an (hkl) slice by earlier
+  versions should be made again.
+- **Charge density, XY / XZ / YZ slices:** the slice was the grid plane below
+  the chosen position, and was stretched by one grid step against its atoms
+  and axes.
+- **Non-collinear `CHGCAR`:** the magnetization shown was m_x; it is now the
+  component along the spin axis.
+- **Void analysis:** the largest sphere could be too small by several
+  hundredths of an Å, and in strongly sheared cells far off. It no longer
+  depends on the grid or on the cell that describes the crystal.
+- **Shortest periodic distance, bond counts in the bond rules, bond-valence
+  roles:** right in strongly sheared cells too, and bond counts right in
+  small cells with long cutoffs.
+- **XRD:** the form factor of Pu was that of Np⁴⁺. Cells longer than about
+  50 Å along one axis (slabs) no longer lose their high-angle peaks.
+- **DOSCAR:** integrals (electrons per type, moments) use the exact energy grid
+  instead of energies rounded to 0.001 eV; they change by up to about 0.3 %.

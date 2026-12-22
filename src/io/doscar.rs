@@ -181,7 +181,8 @@ fn read_text(text: &str) -> io::Result<Raw> {
         Ok(out)
     }
 
-    let total = block(&mut rows, nedos, "total DOS")?;
+    let mut total = block(&mut rows, nedos, "total DOS")?;
+    exact_energies(&mut total, g[1], g[0]);
     let mut ions = Vec::new();
     if has_pdos {
         for ion in 0..n_ions {
@@ -192,6 +193,21 @@ fn read_text(text: &str) -> io::Result<Raw> {
         }
     }
     Ok(Raw { system, ef, total, ions, n_ions })
+}
+
+/// VASP's energies are evenly spaced from EMIN to EMAX, but the rows give
+/// them to 0.001 eV only: on a fine grid the steps then come out uneven by
+/// several percent, and integrals over them (electron counts, moments) are
+/// off. The header has both ends to 8 digits, so use its grid, where every
+/// row agrees with it to the digits printed.
+fn exact_energies(rows: &mut [Vec<f64>], emin: f64, emax: f64) {
+    let last = rows.len().saturating_sub(1).max(1) as f64;
+    let at = |k: usize| emin + (emax - emin) * k as f64 / last;
+    if rows.iter().enumerate().all(|(k, r)| r.first().is_some_and(|e| (e - at(k)).abs() < 5.1e-4)) {
+        for (k, r) in rows.iter_mut().enumerate() {
+            r[0] = at(k);
+        }
+    }
 }
 
 /// A VASP DOS in DOSCAR's column layout, before the ions are grouped:
@@ -491,6 +507,28 @@ mod tests {
             }
         }
         s
+    }
+
+    #[test]
+    fn integrals_use_the_exact_energy_grid() {
+        // 0.0137 eV steps, printed to 0.001: 14, 13, 14, 14 … meV.
+        let (n, emin, step) = (401usize, -4.0, 0.0137);
+        let emax = emin + step * (n - 1) as f64;
+        let mut s = String::from("   1   1   0   0\n 0.1E+02 1 1 1 1\n 1.0E-004\n  CAR \n Fe\n");
+        s += &format!("{emax:.8} {emin:.8} {n} 0.50000000 1.0\n");
+        // A narrow peak below E_F, whose integral feels each step.
+        let g = |e: f64| (-((e + 1.0) / 0.02).powi(2)).exp();
+        for k in 0..n {
+            let e = emin + step * k as f64;
+            s += &format!("{e:9.3} {:.4E} 0.0E+00\n", g(e)).replace("E-", "E-0");
+        }
+        let d = parse_str(&s, None, false).unwrap();
+        assert!((d.energy[1] - d.energy[0] - step).abs() < 1e-7);
+        let exact = 0.02 * std::f64::consts::PI.sqrt();
+        assert!((d.integrate_to_fermi(&d.total(0)) / exact - 1.0).abs() < 1e-3);
+        // Rows that do not follow the header keep their own energies.
+        let d = parse_str(&s.replace(&format!("{emax:.8}"), "9.00000000"), None, false).unwrap();
+        assert!((d.energy[1] - d.energy[0] - 0.014).abs() < 1e-9);
     }
 
     #[test]

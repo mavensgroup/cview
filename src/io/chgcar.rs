@@ -25,7 +25,8 @@ pub struct ChgcarData {
     /// Total charge density (ρ_up + ρ_down), flat array in Fortran order (x fastest)
     /// Raw VASP values (electrons, NOT divided by volume)
     pub charge_total: Vec<f64>,
-    /// Magnetization density (ρ_up - ρ_down), present only for spin-polarized calculations
+    /// Magnetization density (ρ_up - ρ_down), present only for spin-polarized calculations.
+    /// Of a non-collinear run: its component along the spin axis (SAXIS).
     pub charge_mag: Option<Vec<f64>>,
     /// Whether this is a spin-polarized calculation
     pub spin_polarized: bool,
@@ -68,29 +69,6 @@ impl ChgcarData {
     /// Flat index from (ix, iy, iz) — Fortran column-major order (x fastest)
     pub fn index(&self, ix: usize, iy: usize, iz: usize) -> usize {
         ix + self.grid[0] * (iy + self.grid[1] * iz)
-    }
-
-    /// Convert CHGCAR header data to a CView `Structure` for 3D visualization.
-    pub fn to_structure(&self) -> crate::model::structure::Structure {
-        let atoms = self
-            .atoms
-            .iter()
-            .enumerate()
-            .map(|(i, a)| crate::model::structure::Atom {
-                element: a.element.clone(),
-                position: a.frac_coords,
-                original_index: i,
-                oxidation: None,
-                occupancy: 1.0,
-                magmom: None,
-            })
-            .collect();
-        crate::model::structure::Structure {
-            lattice: self.lattice,
-            atoms,
-            formula: String::new(),
-            is_periodic: true,
-        }
     }
 
     /// Volume of the unit cell in ų
@@ -250,8 +228,28 @@ pub fn parse(path: &str) -> io::Result<ChgcarData> {
     // ---- Read charge density values ----
     let charge_total = read_density_values(&mut lines, n_points)?;
 
-    // ---- Check for spin-polarized second grid ----
-    let charge_mag = try_read_second_grid(&mut lines, grid, n_points);
+    // ---- Check for magnetization grids ----
+    let mut more = Vec::new();
+    while more.len() < 3 {
+        let Some(g) = try_read_next_grid(&mut lines, grid, n_points) else { break };
+        more.push(g);
+    }
+    // Collinear: ρ↑ − ρ↓. Non-collinear: m_x, m_y, m_z in the frame of
+    // SAXIS, of which m_z is the one that ρ↑ − ρ↓ stands for.
+    let charge_mag = match more.len() {
+        1 => more.pop(),
+        3 => {
+            crate::utils::console::log_info(&format!(
+                "{path}: non-collinear run; the magnetization, spin-up and spin-down densities are along the spin axis (m_z in the frame of SAXIS)"
+            ));
+            more.pop()
+        }
+        2 => {
+            crate::utils::console::log_warn(&format!("{path}: the file ends within the magnetization of a non-collinear run; only the total density is shown"));
+            None
+        }
+        _ => None,
+    };
     let spin_polarized = charge_mag.is_some();
 
     Ok(ChgcarData {
@@ -381,10 +379,11 @@ where
     Ok(data)
 }
 
-/// After reading the first grid, VASP appends augmentation data then an
-/// optional second grid for spin-polarized data. We scan forward until we
-/// find a line of exactly three integers matching our grid dimensions.
-fn try_read_second_grid<I>(lines: &mut I, grid: [usize; 3], n_points: usize) -> Option<Vec<f64>>
+/// After each grid VASP appends augmentation data, then an optional next
+/// grid (one more for spin-polarized data, three for non-collinear). We scan
+/// forward until we find a line of exactly three integers matching our grid
+/// dimensions.
+fn try_read_next_grid<I>(lines: &mut I, grid: [usize; 3], n_points: usize) -> Option<Vec<f64>>
 where
     I: Iterator<Item = io::Result<String>>,
 {
@@ -432,5 +431,36 @@ fn cart_to_frac_inline(cart: &[f64; 3], lattice: &[[f64; 3]; 3]) -> [f64; 3] {
             [f.x, f.y, f.z]
         }
         None => [cart[0], cart[1], cart[2]],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A CHGCAR of `grids` on 2×2×2 points, grid g filled with the value g.
+    fn read(name: &str, grids: &[f64]) -> ChgcarData {
+        let mut s = String::from("Fe\n1.0\n2 0 0\n0 2 0\n0 0 2\nFe\n1\nDirect\n0 0 0\n\n");
+        for g in grids {
+            s += "2 2 2\n";
+            s += &format!("{g} {g} {g} {g} {g}\n{g} {g} {g}\naugmentation occupancies 1 4\n0.1 0.2 0.3 0.4\n1.0\n");
+        }
+        let p = std::env::temp_dir().join(format!("cview_chgcar_{name}_{}", std::process::id()));
+        std::fs::write(&p, s).unwrap();
+        let c = parse(p.to_str().unwrap());
+        std::fs::remove_file(&p).unwrap();
+        c.unwrap()
+    }
+
+    #[test]
+    fn magnetization_is_the_component_along_the_spin_axis() {
+        assert!(read("nm", &[8.0]).charge_mag.is_none());
+        assert_eq!(read("fm", &[8.0, 2.0]).charge_mag.unwrap(), vec![2.0; 8]);
+        // Non-collinear: total, m_x, m_y, m_z.
+        let c = read("ncl", &[8.0, 0.25, 0.5, 2.0]);
+        assert_eq!(c.charge_mag.clone().unwrap(), vec![2.0; 8]);
+        assert_eq!(c.charge_up().unwrap(), vec![5.0; 8]);
+        // Cut short after m_y.
+        assert!(!read("cut", &[8.0, 0.25, 0.5]).spin_polarized);
     }
 }

@@ -3,6 +3,22 @@
 Planned features, roughly in priority order. Contributions are welcome —
 open an issue before starting on one so work isn't duplicated.
 
+## Next: post-processing
+
+In this order:
+
+- [ ] VASP `LOCPOT` and `ELFCAR` in the Charge Density window, in their own
+  units (they are not divided by the cell volume, as a `CHGCAR` is).
+- [ ] **Bands and DOS in one figure** when both are available: one energy
+  axis, matching colours for atom types and orbitals, spin in both panels.
+- [ ] **Band gap** readout: band edges and their k-points, direct or indirect.
+- [ ] The matplotlib styles for the Charge Density 2D slice plots (the plot
+  layer's heatmap and colour bar, as the spectral function uses).
+- [ ] Fermi surfaces from BXSF files.
+- [ ] Phonon mode animation.
+- [ ] Planar-averaged potential and work function of slabs, once `LOCPOT` is
+  read.
+
 ## Building and editing structures
 
 - [x] **Build a structure from a space group** and its unique atomic sites
@@ -76,8 +92,6 @@ open an issue before starting on one so work isn't duplicated.
 - [x] One plot layer for all line plots (`rendering/plot.rs`), with
   **Matplotlib Script** export (the same figure as a matplotlib script + CSV).
 - [x] XRD pattern on the plot layer; the `plotters` crate is gone.
-- [ ] The same styles for the Charge Density 2D slice plots (the plot
-  layer's heatmap and colour bar, as the spectral function uses).
 - [ ] Ship matplotlib's DejaVu Sans/Serif with CView so styles render with
   the same fonts on every system.
 - [x] DOS and fat bands of chosen atoms (near a defect, say) and of single
@@ -87,7 +101,6 @@ open an issue before starting on one so work isn't duplicated.
   and down, fat bands per atom type and orbital.
 - [x] Bands from `EIGENVAL`/`PROCAR` (runs without a vasprun.xml).
 - [x] Corner names for cells that are not in the standard setting.
-- [ ] Bands and DOS side by side in one figure.
 - [x] **Quantum Espresso DOS and PDOS** (`dos.x` `*.dos`, `projwfc.x`
   `*.pdos_tot` / `*.pdos_atm#…`, `E_F` and `nelec` from XML / `nscf.out`,
   single orbitals mapped from QE `ylmr2` order, SOC `j`-shells summed per l;
@@ -101,8 +114,6 @@ open an issue before starting on one so work isn't duplicated.
   in the existing Charge Density window (2D slices, 3D isosurfaces,
   difference mode, enclosed charge; checked on QE 7.5 `pp.x` total and spin
   density for B2 FeCo).
-- [ ] Fermi surfaces from BXSF files.
-- [ ] Phonon mode animation.
 
 ## File formats
 
