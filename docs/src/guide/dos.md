@@ -104,7 +104,7 @@ Choose the style with **Style** in the window's toolbar, or in **Preferences →
 | *your style* | any `.mplstyle` in your matplotlib stylelib (`~/.config/matplotlib/stylelib`, or `$MPLCONFIGDIR/stylelib`), listed by name |
 | a path | any `.mplstyle` file, chosen with **File…** in Preferences |
 
-Separate several styles with commas to apply them in order, as matplotlib does (`mavens, mavens-1col`). A name CView cannot find is reported in the System Log and skipped.
+Separate several styles with commas to apply them in order, as matplotlib does (`mystyle, mystyle-1col`). A name CView cannot find is reported in the System Log and skipped.
 
 Notes:
 

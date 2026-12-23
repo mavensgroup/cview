@@ -74,12 +74,12 @@ A powerful feature of the module is the **Difference Mode**. You can load any tw
 The software calculates $\\Delta\\rho(r) = \\rho_A(r) - \\rho_B(r)$ on the fly, allowing you to visually identify regions of electron accumulation and depletion.
 
 ### Exporting
-Under **Figure**:
+In the row above the figure, as in the DOS and band windows:
 
-* **Style**: a matplotlib style, shared with the [DOS](dos.md#plot-style) and band plots. It sets the fonts, their sizes and the largest size of the figure; the page is cut to the slice's shape, so there are no empty bands. With *science, nature*, for example, a slice fits a single column.
+* **Style**: a matplotlib style, shared with the [DOS](dos.md#plot-style) and band plots. It sets the fonts, their sizes, the text and page colours, the width of the contours (`contour.linewidth`, else half of `lines.linewidth`; **Lines** changes it) and the largest size of the figure; the page is cut to the slice's shape, so there are no empty bands. With *science, nature*, for example, a slice fits a single column.
 * **Save Figure…** writes PDF, SVG or PNG. Text, contours and atoms are vectors in PDF and SVG; the colour map, and PNG files, have at least 300 dpi.
 * **Matplotlib Script…** writes a Python script and its data that draw the same figure with matplotlib: same size, limits, levels, label positions and colours. Edit it for anything CView has no control for.
-* **Export Data (NumPy .npy)…** writes the slice's values as a float64 array on a square grid (row 0 is the top of the picture), and a `.json` with the quantity, its unit, the ranges in Å, and the origin and directions of the plane in the crystal.
+* **Export Data…** writes the slice's values as a float64 array on a square grid (row 0 is the top of the picture), and a `.json` with the quantity, its unit, the ranges in Å, and the origin and directions of the plane in the crystal.
 
 ---
 

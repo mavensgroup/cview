@@ -45,7 +45,8 @@ pub enum AtomNames {
 /// The colour of the contour lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineColor {
-    /// Black or white, whichever shows on the map at that level.
+    /// Black or white, whichever shows on the map at that level; without a
+    /// map the style's text colour.
     Auto,
     Black,
     White,
@@ -69,7 +70,9 @@ pub struct SliceView {
     pub level_scale: Scale,
     /// These levels instead, when any are given.
     pub custom: Vec<f64>,
-    pub line_width: f64,
+    /// Contour width, pt; None: the style's (`contour.linewidth`, else
+    /// half of `lines.linewidth`).
+    pub line_width: Option<f64>,
     pub line_color: LineColor,
     pub level_labels: bool,
     pub atoms: bool,
@@ -91,7 +94,7 @@ impl Default for SliceView {
             levels: 8,
             level_scale: Scale::Linear,
             custom: Vec::new(),
-            line_width: 0.7,
+            line_width: None,
             line_color: LineColor::Auto,
             level_labels: false,
             atoms: true,
@@ -244,15 +247,15 @@ fn luminance(c: (f64, f64, f64)) -> f64 {
     0.2126 * l(c.0) + 0.7152 * l(c.1) + 0.0722 * l(c.2)
 }
 
-/// Build the slice. `colour_of`: an element's colour. `style_cmap`: the
-/// style's `image.cmap`.
+/// Build the slice. `colour_of`: an element's colour. `style` gives what the
+/// view leaves open: the colour map, the contours' width and colour.
 pub fn build(
     field: &Field,
     atoms: &[ChgcarAtom],
     about: &Subject,
     v: &SliceView,
     colour_of: &dyn Fn(&str) -> (f64, f64, f64),
-    style_cmap: &str,
+    style: &mpl::Style,
 ) -> Result<Slice, String> {
     let frame = Frame::new(field, v.plane, atoms)?;
     let (rect, cell) = match v.area {
@@ -271,7 +274,7 @@ pub fn build(
     };
     let cmap = match (v.cmap.is_empty(), signed) {
         (true, true) => v.signed_cmap.clone(),
-        (true, false) => style_cmap.to_string(),
+        (true, false) => style.cmap.clone(),
         _ => v.cmap.clone(),
     };
     let table = crate::rendering::mpl_cmaps::table(&cmap).unwrap_or_default();
@@ -291,6 +294,7 @@ pub fn build(
             let under = norm.t(value).filter(|_| v.map).and_then(|t| table.get(((t.clamp(0.0, 1.0) * table.len() as f64) as usize).min(table.len().saturating_sub(1))));
             let color = match (v.line_color, under) {
                 (LineColor::White, _) => (1.0, 1.0, 1.0),
+                (LineColor::Auto, None) => (style.text_color.0, style.text_color.1, style.text_color.2),
                 (LineColor::Auto, Some(c)) if luminance(*c) < 0.18 => (1.0, 1.0, 1.0),
                 _ => (0.0, 0.0, 0.0),
             };
@@ -358,7 +362,7 @@ pub fn build(
             hidden: !v.map,
         }),
         colorbar: v.map.then(|| about.label()),
-        contours: (!levels.is_empty()).then_some(Contours { levels, width: v.line_width, labels: v.level_labels }),
+        contours: (!levels.is_empty()).then_some(Contours { levels, width: v.line_width.unwrap_or(style.contour_width), labels: v.level_labels }),
         outline: frame.outline.clone(),
         clip_to_outline: cell,
         atoms: marks,
@@ -415,7 +419,7 @@ mod tests {
 
     fn make(v: &SliceView, about: &Subject, low: f64) -> Result<Slice, String> {
         let a = atoms();
-        build(&peaks(&a, low), &a, about, v, &|_| (0.5, 0.5, 0.5), "viridis")
+        build(&peaks(&a, low), &a, about, v, &|_| (0.5, 0.5, 0.5), &mpl::Style::default())
     }
 
     /// The density peaks under every atom drawn in the plane, whatever plane.
@@ -464,6 +468,19 @@ mod tests {
     }
 
     #[test]
+    fn the_style_decides_what_the_view_leaves_open() {
+        let a = atoms();
+        let field = peaks(&a, 0.1);
+        let mut style = mpl::Style { contour_width: 2.5, cmap: "magma".into(), text_color: (1.0, 0.9, 0.8, 1.0), ..Default::default() };
+        let make = |v: &SliceView, st: &mpl::Style| build(&field, &a, &subject(), v, &|_| (0.0, 0.0, 0.0), st).unwrap().plot;
+        let p = make(&SliceView { map: false, ..Default::default() }, &style);
+        let c = p.contours.unwrap();
+        assert_eq!((c.width, c.levels[0].color, p.heatmap.unwrap().cmap.as_str()), (2.5, (1.0, 0.9, 0.8), "magma"));
+        style.contour_width = 9.0;
+        assert_eq!(make(&SliceView { line_width: Some(0.5), ..Default::default() }, &style).contours.unwrap().width, 0.5);
+    }
+
+    #[test]
     fn levels_are_round() {
         let text = |v: Vec<f64>| v.into_iter().map(level_text).collect::<Vec<_>>();
         assert_eq!(text(round_levels(0.0, 1.37, 6, Scale::Linear)), ["0.2", "0.4", "0.6", "0.8", "1", "1.2"]);
@@ -480,7 +497,7 @@ mod tests {
     fn a_constant_field_is_drawn() {
         let a = atoms();
         let f = Field::new(vec![0.0; 8], [2; 3], &HEX).unwrap();
-        let s = build(&f, &a, &subject(), &SliceView::default(), &|_| (0.0, 0.0, 0.0), "viridis").unwrap();
+        let s = build(&f, &a, &subject(), &SliceView::default(), &|_| (0.0, 0.0, 0.0), &mpl::Style::default()).unwrap();
         assert!(s.range.0 < s.range.1);
     }
 }

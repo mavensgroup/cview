@@ -189,7 +189,7 @@ fn atom_size(st: &Style) -> f64 {
 
 /// Gap between a dot and its name, pt.
 const ATOM_GAP: f64 = 2.5;
-/// Its edge, and the white around the edge and the name.
+/// Its edge, and the rim around the edge and the name.
 const ATOM_EDGE: f64 = 0.8;
 const HALO: f64 = 2.0;
 
@@ -1066,10 +1066,11 @@ fn draw_atoms(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
     let r = atom_size(st) / 2.0;
     for a in &p.atoms {
         let (x, y) = (f.x(a.x), f.y(a.y));
-        // A white rim, then a dark edge: seen on any colour.
+        // A rim in the page's colour, then an edge in the text's: seen on
+        // any colour of the map.
         cr.new_path();
         cr.arc(x, y, r, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgb(1.0, 1.0, 1.0);
+        mpl::set_color(cr, st.figure_facecolor);
         cr.set_line_width(ATOM_EDGE + HALO);
         if a.open { cr.stroke_preserve() } else { cr.fill_preserve().and_then(|_| cr.stroke_preserve()) }.ok();
         if a.open {
@@ -1078,7 +1079,7 @@ fn draw_atoms(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
         } else {
             cr.set_source_rgb(a.color.0, a.color.1, a.color.2);
             cr.fill_preserve().ok();
-            cr.set_source_rgb(0.0, 0.0, 0.0);
+            mpl::set_color(cr, st.text_color);
             cr.set_line_width(ATOM_EDGE);
         }
         cr.stroke().ok();
@@ -1091,10 +1092,10 @@ fn draw_atoms(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
         cr.move_to(x, f.y(a.y) - if below { 0.0 } else { h });
         pangocairo::functions::layout_path(cr, &l);
         cr.set_line_join(cairo::LineJoin::Round);
-        cr.set_source_rgb(1.0, 1.0, 1.0);
+        mpl::set_color(cr, st.figure_facecolor);
         cr.set_line_width(HALO);
         cr.stroke_preserve().ok();
-        cr.set_source_rgb(0.0, 0.0, 0.0);
+        mpl::set_color(cr, st.text_color);
         cr.fill().ok();
     }
     cr.restore().ok();
@@ -1906,13 +1907,13 @@ fn script_map(s: &mut String, p: &Plot, st: &Style) {
             ));
         }
         s.push_str(&format!(
-            "]\nfor ax_x, ax_y, colour, name, (side, ha, va), on_plane in atoms:\n\
-             \x20   ax.plot(ax_x, ax_y, \"o\", ms={ms}, mfc=colour if on_plane else \"none\", mec=\"black\" if on_plane else colour,\n\
+            "]\ntext, page = plt.rcParams[\"text.color\"], plt.rcParams[\"figure.facecolor\"]\nfor ax_x, ax_y, colour, name, (side, ha, va), on_plane in atoms:\n\
+             \x20   ax.plot(ax_x, ax_y, \"o\", ms={ms}, mfc=colour if on_plane else \"none\", mec=text if on_plane else colour,\n\
              \x20           mew={edge} if on_plane else {wide}, clip_on=False, zorder=4,\n\
-             \x20           path_effects=[withStroke(linewidth={rim}, foreground=\"white\")])\n\
+             \x20           path_effects=[withStroke(linewidth={rim}, foreground=page)])\n\
              \x20   ax.annotate(name, (ax_x, ax_y), xytext=(side * {off}, 0), textcoords=\"offset points\",\n\
              \x20               ha=ha, va=va, fontsize=plt.rcParams[\"xtick.labelsize\"], zorder=5,\n\
-             \x20               color=\"black\", path_effects=[withStroke(linewidth={halo}, foreground=\"white\")])\n",
+             \x20               color=text, path_effects=[withStroke(linewidth={halo}, foreground=page)])\n",
             ms = pyf(atom_size(st)),
             edge = pyf(ATOM_EDGE),
             wide = pyf(2.0 * ATOM_EDGE),

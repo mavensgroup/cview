@@ -121,7 +121,7 @@ impl ChargeDensityState {
             source: self.path_a.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
         };
         let scheme = self.scheme;
-        Some(slice_plot::build(&field, &a.atoms, &about, &self.view, &|e| get_element_color(e, scheme), &self.style.cmap))
+        Some(slice_plot::build(&field, &a.atoms, &about, &self.view, &|e| get_element_color(e, scheme), &self.style))
     }
 
     fn shown(&self) -> Option<&Slice> {
@@ -485,6 +485,31 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     drawing_area.set_content_width(600);
     drawing_area.set_content_height(500);
     frame_plot.set_child(Some(&drawing_area));
+    frame_plot.set_vexpand(true);
+
+    // Style and output in a row above the figure, as in the DOS and band
+    // windows.
+    let (style_specs, style_labels) = style_items(&spec);
+    let style_dd = gtk4::DropDown::from_strings(&style_labels.iter().map(String::as_str).collect::<Vec<_>>());
+    style_dd.set_tooltip_text(Some(
+        "Matplotlib style (Preferences \u{2192} Export / Plot), shared with the DOS and band plots. Your styles in the matplotlib stylelib are listed too.",
+    ));
+    let btn_export = Button::with_label("Save Figure\u{2026}");
+    btn_export.set_tooltip_text(Some("PDF, SVG or PNG, as shown"));
+    let btn_export_data = Button::with_label("Export Data\u{2026}");
+    btn_export_data.set_tooltip_text(Some("The slice's values as a NumPy array (.npy), and a .json that says what they are and where they lie in the crystal"));
+    let btn_script = Button::with_label("Matplotlib Script\u{2026}");
+    btn_script.set_tooltip_text(Some("A Python script that draws this figure with matplotlib in the same style, plus its data beside it"));
+    let toolbar = Box::new(Orientation::Horizontal, 8);
+    toolbar.append(&Label::new(Some("Style")));
+    style_dd.set_hexpand(true);
+    toolbar.append(&style_dd);
+    for b in [&btn_export, &btn_export_data, &btn_script] {
+        toolbar.append(b);
+    }
+    let slice_page = Box::new(Orientation::Vertical, 6);
+    slice_page.append(&toolbar);
+    slice_page.append(&frame_plot);
 
     // 2D slice and 3D isosurface views of the same data, chosen by a switcher.
     let scheme = app_state
@@ -494,7 +519,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     let stack = gtk4::Stack::new();
     stack.set_vexpand(true);
     stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
-    stack.add_titled(&frame_plot, Some("slice"), "Slice (2D)");
+    stack.add_titled(&slice_page, Some("slice"), "Slice (2D)");
     let parts3d = super::charge_density_3d::build(state.clone(), scheme);
     stack.add_titled(&parts3d.page, Some("iso3d"), "3D Isosurface");
     let switcher = gtk4::StackSwitcher::new();
@@ -736,8 +761,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     line_dd.set_hexpand(true);
     let width_spin = SpinButton::with_range(0.2, 4.0, 0.1);
     width_spin.set_digits(1);
-    width_spin.set_value(SliceView::default().line_width);
-    width_spin.set_tooltip_text(Some("Line width, pt"));
+    width_spin.set_value(state.borrow().style.contour_width);
+    width_spin.set_tooltip_text(Some("Line width, pt. A plot style sets its own when you choose it"));
     line_row.append(&line_dd);
     line_row.append(&width_spin);
     right_pane.append(&named("Lines", line_row.upcast_ref()));
@@ -786,21 +811,6 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     let btn_update = Button::with_label("Update Plot");
     btn_update.add_css_class("suggested-action");
     right_pane.append(&btn_update);
-
-    right_pane.append(&heading("Figure"));
-    let (style_specs, style_labels) = style_items(&spec);
-    let style_dd = gtk4::DropDown::from_strings(&style_labels.iter().map(String::as_str).collect::<Vec<_>>());
-    style_dd.set_tooltip_text(Some("Matplotlib style (Preferences \u{2192} Export / Plot), shared with the DOS and band plots: fonts, sizes, figure size"));
-    right_pane.append(&named("Style", style_dd.upcast_ref()));
-    let btn_export = Button::with_label("Save Figure\u{2026}");
-    btn_export.set_tooltip_text(Some("PDF, SVG or PNG, as shown"));
-    right_pane.append(&btn_export);
-    let btn_script = Button::with_label("Matplotlib Script\u{2026}");
-    btn_script.set_tooltip_text(Some("A Python script that draws this figure with matplotlib in the same style, plus its data beside it"));
-    right_pane.append(&btn_script);
-    let btn_export_data = Button::with_label("Export Data (NumPy .npy)\u{2026}");
-    btn_export_data.set_tooltip_text(Some("The slice's values as a float64 array, and a .json that says what they are and where they lie in the crystal"));
-    right_pane.append(&btn_export_data);
 
     scroll.set_child(Some(&right_pane));
     root.append(&scroll);
@@ -1292,7 +1302,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 levels: adj_iso.value() as usize,
                 level_scale: scale(&spacing_dd),
                 custom: parse_levels(&iso_entry.text()),
-                line_width: width_spin.value(),
+                line_width: Some(width_spin.value()),
                 line_color: [LineColor::Auto, LineColor::Black, LineColor::White][line_dd.selected().min(2) as usize],
                 level_labels: check_values.is_active(),
                 atoms: check_atoms.is_active(),
@@ -1346,7 +1356,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             e.connect_changed(move |_| apply());
         }
         {
-            let (apply, st, app_st) = (apply.clone(), state.clone(), app_state.clone());
+            let (apply, st, app_st, width_spin) = (apply.clone(), state.clone(), app_state.clone(), width_spin.clone());
             style_dd.connect_selected_notify(move |d| {
                 let Some(spec) = style_specs.get(d.selected() as usize) else { return };
                 if let Some(app) = &app_st {
@@ -1361,6 +1371,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                     s.style = load_style(spec);
                     s.style_spec = spec.clone();
                 }
+                let width = st.borrow().style.contour_width;
+                width_spin.set_value(width);
                 apply();
             });
         }

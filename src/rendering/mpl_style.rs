@@ -4,7 +4,7 @@
 // reads `.mplstyle` files (matplotlib's own format) and draws with the
 // rcParams they set, starting from matplotlib's defaults. A style is named
 // the way `plt.style.use` names it: a comma-separated list of style names or
-// file paths, applied in order ("science, nature", "mavens, mavens-1col").
+// file paths, applied in order ("science, nature", "mystyle, mystyle-1col").
 //
 // Names are looked up in the user's matplotlib stylelib
 // (`$MPLCONFIGDIR/stylelib`, else `~/.config/matplotlib/stylelib`), then
@@ -414,6 +414,8 @@ pub struct Style {
     pub font_size: f64,
     pub text_color: Rgba,
     pub line_width: f64,
+    /// `contour.linewidth`, else half of `lines.linewidth`.
+    pub contour_width: f64,
     pub round_caps: bool,
     /// `lines.dashed_pattern`, and whether it scales with the line width.
     pub dash_pattern: Vec<f64>,
@@ -625,6 +627,9 @@ impl Style {
         grid_color.3 *= f("grid.alpha", 1.0);
         let dash: Vec<f64> = s("lines.dashed_pattern").split(',').filter_map(|x| x.trim().parse().ok()).collect();
         let line_width = f("lines.linewidth", 1.5);
+        // Unset or "None": matplotlib takes the lines' width, meant for a few
+        // curves; many contours side by side run together at that, so half.
+        let contour_width = s("contour.linewidth").trim().parse().unwrap_or(0.5 * line_width);
         let scale_dashes = s("lines.scale_dashes").is_empty() || b("lines.scale_dashes");
         let line_dash = |pattern: &[f64], lw: f64| -> Vec<f64> {
             pattern.iter().map(|x| if scale_dashes { x * lw } else { *x }).collect()
@@ -672,6 +677,7 @@ impl Style {
             font_size,
             text_color,
             line_width,
+            contour_width,
             round_caps: s("lines.solid_capstyle").trim() == "round",
             dash_pattern: if dash.len() >= 2 { dash } else { vec![3.7, 1.6] },
             scale_dashes,
@@ -992,6 +998,33 @@ mod tests {
         assert_eq!(s.cycle.len(), 10);
         assert!(s.legend.frameon && !s.grid && !s.xtick.opposite);
         assert!(s.font_family.starts_with("DejaVu Sans"));
+    }
+
+    #[test]
+    fn contours_take_their_width_from_the_style() {
+        assert_eq!(Style::default().contour_width, 0.75);
+        let p = std::env::temp_dir().join(format!("cview-contour-{}.mplstyle", std::process::id()));
+        std::fs::write(&p, "lines.linewidth: 3\ncontour.linewidth: 1.2\n").unwrap();
+        let (s, problems) = Style::from_spec(p.to_str().unwrap());
+        std::fs::remove_file(&p).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!((s.line_width, s.contour_width), (3.0, 1.2));
+    }
+
+    /// Only matplotlib's and SciencePlots' styles come with CView; anyone's
+    /// own are found in their stylelib or by path.
+    #[test]
+    fn built_in_styles_are_public_ones() {
+        let names: Vec<String> = available().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(names[..4], ["default", "seaborn-v0_8", "science", "science, nature"]);
+        let own: Vec<String> = user_stylelib()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some(e.path().file_stem()?.to_string_lossy().to_string()))
+            .collect();
+        assert!(names[4..].iter().all(|n| own.contains(n)), "{names:?}");
     }
 
     #[test]
