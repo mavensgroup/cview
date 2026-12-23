@@ -1,6 +1,6 @@
 [package]
 name = "cview"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 rust-version = "1.87" # what nalgebra 0.34 needs
 # Two [[bin]] targets; required-features gates whether corpus_audit is built,
