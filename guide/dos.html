@@ -56,7 +56,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
+            window.path_to_searchindex_js = "../searchindex-ed6a256d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-86b7d578.js"></script>
@@ -242,7 +242,7 @@
 <tr><td style="text-align: left"><strong>Spin split</strong> / <strong>Sum of spins</strong></td><td style="text-align: left">Spin up above, spin down mirrored below; or their sum</td></tr>
 <tr><td style="text-align: left"><strong>Total DOS</strong> / <strong>Spin along x, y, z</strong></td><td style="text-align: left">Non-collinear runs, in place of the two above (see below)</td></tr>
 <tr><td style="text-align: left"><strong>Per atom</strong></td><td style="text-align: left">Atom types only: plot each type per atom rather than per formula unit. The total is then hidden, because it is per formula unit</td></tr>
-<tr><td style="text-align: left"><strong>Total</strong></td><td style="text-align: left">Show or hide the filled total</td></tr>
+<tr><td style="text-align: left"><strong>Total</strong></td><td style="text-align: left">Show or hide the total, a thin line with a grey fill behind the coloured curves</td></tr>
 <tr><td style="text-align: left">Curve switches</td><td style="text-align: left">Show or hide each type or orbital. A curve keeps its colour when others are hidden</td></tr>
 <tr><td style="text-align: left"><strong>E − E<sub>F</sub> from / to</strong></td><td style="text-align: left">Energy window, eV</td></tr>
 <tr><td style="text-align: left"><strong>DOS max</strong></td><td style="text-align: left">Fixed upper limit of the DOS axis; 0 fits the visible curves</td></tr>
@@ -251,6 +251,7 @@
 </div>
 <p>Per formula unit (SPR-KKR) or per cell (VASP, Quantum ESPRESSO) means each type is weighted by its sites in the cell and its concentration (for a CPA alloy component), so the type curves add up to the total.</p>
 <p>Curves of chosen atoms are per atom. Use them for a defect’s neighbours, for example, against the same element far from it.</p>
+<p>The window opens on the energies that hold states, within −8 to 4 eV: empty stretches at the ends are left out. Without a spin split the DOS axis starts at zero.</p>
 <p>When a plot has more curves than its style has colours, the colours start again with dashed lines.</p>
 <p>Move the pointer over the plot to read every curve at that energy; with spin split, the readout shows up / down.</p>
 <h2 id="vasp-specifics"><a class="header" href="#vasp-specifics">VASP specifics</a></h2>
@@ -280,6 +281,7 @@
 <p>On loading, the <strong>Structure Info</strong> tab reports the electrons below E<sub>F</sub> and the spin moment (up − down, μ<sub>B</sub>) for the whole cell or formula unit, and per atom of each type. The same numbers appear in one line under the plot.</p>
 <p>For VASP, the cell totals are the DOSCAR’s own running electron count (its integrated-DOS columns), read from the file. This matches <code>NELECT</code> and the magnetization in the OUTCAR. Per-type counts are not in the file, so CView integrates the projected DOS to get them. That integral can be badly wrong when the DOS has spikes too narrow for its energy grid, which is common with the tetrahedron method (<code>ISMEAR = -5</code>) and localized f states. CView checks the integral of the total DOS against VASP’s count. When they disagree, it still shows the per-type counts, marks them as in doubt, and explains why in the System Log.</p>
 <p>CView also compares the count with <code>NELECT</code> (from the OUTCAR beside a DOSCAR, or from the <code>vasprun.xml</code> itself). When they disagree (too few k-points, for example), CView logs a warning and marks the counts as in doubt; the plot is drawn as usual.</p>
+<p><strong>Energy grid.</strong> A DOSCAR gives its energies to 0.001 eV only. CView takes the evenly spaced grid from the file’s header, which has eight digits, so the integrals are not off by the rounding.</p>
 <p><strong>DOSCAR of a relaxation.</strong> In a run with <code>NSW</code> above 1, VASP writes the last step’s total DOS and electron count to the DOSCAR divided by <code>NSW</code>, however many steps it took, but leaves the projected DOS whole. With <code>NSW = 99</code> the total is 99 times too small and lies under its own parts. CView multiplies the total back. It takes <code>NSW</code> from the <code>OUTCAR</code>, <code>vasprun.xml</code> or <code>INCAR</code> beside the DOSCAR, and does this only when the electron count confirms it. The line under the plot, the System Log and the exported files say so. With none of those files beside it, the total is drawn as written and the System Log warns that the parts exceed it. A <code>vasprun.xml</code> does not have this problem.</p>
 <p>For SPR-KKR, all counts are integrals over the file’s energy window only. Semicore states below the window are not counted, so the electron counts are valence counts in that window. The <code>.dos</code> file holds atom types and s, p, d, f sums only, so single orbitals and atoms cannot be shown. The moments should match the spin moments in SPR-KKR’s output, up to sign. SPR-KKR may print the moment with the opposite sign, depending on its spin quantisation axis.</p>
 <h2 id="plot-style"><a class="header" href="#plot-style">Plot style</a></h2>
@@ -293,7 +295,16 @@
 <li>legend frame and placement (<code>legend.loc</code>, including <code>best</code>)</li>
 <li>colour cycle (<code>axes.prop_cycle</code>)</li>
 </ul>
-<p>Anything a style leaves out keeps matplotlib’s default, so with no style the figure looks like plain matplotlib. CView never picks a figure size of its own.</p>
+<p>Anything a style leaves out keeps matplotlib’s default, so with no style the figure looks like plain matplotlib. CView never picks a figure size of its own: draw each figure at the size it will have in print (<code>figure.figsize</code>), and its text and lines come out as the style says.</p>
+<p>What CView settles itself, in every plot:</p>
+<ul>
+<li><strong>Margins</strong> fit the labels, as <code>figure.constrained_layout.use</code> does; <code>figure.subplot.*</code> is not used. A label longer than the page is high gets smaller.</li>
+<li><strong>The legend</strong> goes above the axes when every place inside would cover a curve, and always in band plots. A <code>legend.loc</code> other than <code>best</code> is kept.</li>
+<li><strong>Colours</strong> of the cycle that look like <code>text.color</code> are passed over, since totals and reference lines take that colour.</li>
+<li><strong>Guides</strong> (the corners of a k-path) take <code>grid.color</code> and <code>grid.linewidth</code>. On a dark colour map the Fermi level is white.</li>
+<li><strong>Contours</strong> take <code>contour.linewidth</code>, or half of <code>lines.linewidth</code> when that is not set.</li>
+<li><strong>Symbols</strong> of quantities are italic (<em>E</em>, <em>k</em>, <em>ρ</em>), units and names upright.</li>
+</ul>
 <p>Choose the style with <strong>Style</strong> in the window’s toolbar, or in <strong>Preferences → Export / Plot → Plot Style</strong>. Name it the way <code>plt.style.use</code> does:</p>
 <div class="table-wrapper">
 <table>
@@ -310,12 +321,13 @@
 </tbody>
 </table>
 </div>
-<p>Separate several styles with commas to apply them in order, as matplotlib does (<code>mavens, mavens-1col</code>). A name CView cannot find is reported in the System Log and skipped.</p>
+<p>Separate several styles with commas to apply them in order, as matplotlib does (<code>mystyle, mystyle-1col</code>). A name CView cannot find is reported in the System Log and skipped.</p>
 <p>Notes:</p>
 <ul>
 <li>SciencePlots’ <code>science</code> style is not the <em>Science</em> journal’s. <em>Nature</em>‘s own figure guide asks for sans-serif text of 5–7 pt, 89 mm (single column) or 183 mm (double column) wide, editable text with embedded fonts, and a colour-blind-safe palette without red/green pairs. <code>science, nature</code> gives the size and fonts, but its colour cycle is SciencePlots’ (it includes green and red). For a palette Nature recommends, use a style of your own with that <code>axes.prop_cycle</code>.</li>
 <li>LaTeX is not run (<code>text.usetex</code> is ignored), so <code>science</code> text uses the style’s serif font rather than Computer Modern.</li>
-<li><code>savefig.bbox: tight</code> crops matplotlib’s saved figure to its contents. CView keeps the <code>figure.figsize</code> size and fits the axes to the labels inside it, as <code>figure.constrained_layout.use</code> does.</li>
+<li><code>savefig.bbox: tight</code> crops matplotlib’s saved figure to its contents. CView keeps the <code>figure.figsize</code> size.</li>
+<li>For your own style: about 1.2 pt for <code>lines.linewidth</code> suits a one-column figure (3.4 in), and <code>lines.dash_capstyle: butt</code> keeps the gaps of thin dashed lines open.</li>
 <li>Fonts: matplotlib ships its own copies of DejaVu Sans and DejaVu Serif, so it always has them; CView uses the fonts installed on your system. When a style’s font is missing (DejaVu Serif for <code>science</code> is often not installed, and DejaVu is rarely installed on Windows or macOS), CView uses the next font in the style’s list and says so in the System Log. Text widths then differ slightly from matplotlib’s; install the font to match exactly.</li>
 <li>The canvas shows the figure at its real proportions, scaled to fit the window, so the screen shows what Save Figure writes.</li>
 </ul>

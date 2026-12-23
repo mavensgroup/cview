@@ -56,7 +56,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
+            window.path_to_searchindex_js = "../searchindex-ed6a256d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-86b7d578.js"></script>
@@ -277,7 +277,7 @@ TASK     BSF
 <p>A non-relativistic run (IREL = 1) has identical spin channels, so they are not offered.</p>
 <h2 id="colour-scale"><a class="header" href="#colour-scale">Colour scale</a></h2>
 <ul>
-<li><strong>Log scale</strong> (the default) spans <strong>Decades</strong> below the largest value shown. Spectral peaks are much higher than the background, so a log scale shows both.</li>
+<li><strong>Log scale</strong> (the default) spans <strong>Decades</strong> below the largest value shown. Spectral peaks are much higher than the background, so a log scale shows both. It opens with as many decades (1 to 3) as lie between the background and the highest peak of the file, so the colours go to the bands.</li>
 <li><strong>Linear scale</strong> puts the top colour at <strong>Top at %</strong> of the largest value shown. A polarisation is always linear, from −top to +top.</li>
 <li><strong>Colours</strong>:
 <ul>
@@ -289,7 +289,7 @@ TASK     BSF
 <li><strong>E_F (Ry)</strong> sets the energy zero; <strong>File E_F</strong> goes back to the file’s.</li>
 </ul>
 <h2 id="style-and-saving"><a class="header" href="#style-and-saving">Style and saving</a></h2>
-<p>The plot follows the same <a href="dos.html#plot-style">matplotlib style</a> as the DOS and band windows. The figure size is the style’s <code>figure.figsize</code>. The colour bar takes its room from the axes as <code>fig.colorbar</code> does: 15 % of the width, after a 5 % gap.</p>
+<p>The plot follows the same <a href="dos.html#plot-style">matplotlib style</a> as the DOS and band windows. The figure size is the style’s <code>figure.figsize</code>. The colour bar stands beside the axes, as high as they are.</p>
 <ul>
 <li><strong>Save Figure…</strong> writes PDF, SVG or PNG. In PDF and SVG the map is an image at the style’s <code>savefig.dpi</code>, with the axes, text and colour bar as vectors. This is what matplotlib does with <code>rasterized=True</code>.</li>
 <li><strong>Export Data…</strong> writes every channel at every grid point as CSV, summed over sites and per site: the k (or k₁, k₂) coordinate, then E − E<sub>F</sub> in eV.</li>

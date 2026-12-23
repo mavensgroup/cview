@@ -56,7 +56,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c6f1a049.js";
+            window.path_to_searchindex_js = "searchindex-ed6a256d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-86b7d578.js"></script>
@@ -201,6 +201,16 @@
                         <h1 id="to-do"><a class="header" href="#to-do">To Do</a></h1>
 <p>Planned features, roughly in priority order. Contributions are welcome —
 open an issue before starting on one so work isn’t duplicated.</p>
+<h2 id="next-post-processing"><a class="header" href="#next-post-processing">Next: post-processing</a></h2>
+<p>In this order:</p>
+<ul>
+<li><input disabled="" type="checkbox"> <strong>Bands and DOS in one figure</strong> when both are available: one energy
+axis, matching colours for atom types and orbitals, spin in both panels.</li>
+<li><input disabled="" type="checkbox"> <strong>Band gap</strong> readout: band edges and their k-points, direct or indirect.</li>
+<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
+<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
+<li><input disabled="" type="checkbox"> Planar-averaged potential and work function of slabs, from <code>LOCPOT</code>.</li>
+</ul>
 <h2 id="building-and-editing-structures"><a class="header" href="#building-and-editing-structures">Building and editing structures</a></h2>
 <ul>
 <li><input disabled="" type="checkbox" checked=""> <strong>Build a structure from a space group</strong> and its unique atomic sites
@@ -245,6 +255,11 @@ coloured by molecule.</li>
 <ul>
 <li><input disabled="" type="checkbox" checked=""> <strong>Charge density</strong> from VASP CHGCAR: 2D slices, 3D isosurfaces,
 difference mode (Post-process → Charge Density).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Density slices as publication figures</strong>: matplotlib styles, labelled
+contours at round values, planes through three atoms, logarithmic and fixed
+colour scales, and the same figure as a matplotlib script.</li>
+<li><input disabled="" type="checkbox" checked=""> VASP <code>LOCPOT</code> (local potential, eV) and <code>ELFCAR</code> (ELF) in the same
+window, in their own units and with their own spin channels.</li>
 <li><input disabled="" type="checkbox" checked=""> <strong>SPR-KKR density of states</strong> (<code>*.dos</code>): total, per atom type and
 per orbital, spin-resolved, with electron counts and spin moments to E_F
 (Post-process → Density of States).</li>
@@ -274,8 +289,6 @@ seaborn, SciencePlots science/nature, the user’s stylelib).</li>
 <li><input disabled="" type="checkbox" checked=""> One plot layer for all line plots (<code>rendering/plot.rs</code>), with
 <strong>Matplotlib Script</strong> export (the same figure as a matplotlib script + CSV).</li>
 <li><input disabled="" type="checkbox" checked=""> XRD pattern on the plot layer; the <code>plotters</code> crate is gone.</li>
-<li><input disabled="" type="checkbox"> The same styles for the Charge Density 2D slice plots (the plot
-layer’s heatmap and colour bar, as the spectral function uses).</li>
 <li><input disabled="" type="checkbox"> Ship matplotlib’s DejaVu Sans/Serif with CView so styles render with
 the same fonts on every system.</li>
 <li><input disabled="" type="checkbox" checked=""> DOS and fat bands of chosen atoms (near a defect, say) and of single
@@ -285,7 +298,6 @@ named from a line-mode KPOINTS or the lattice’s standard points, spin up
 and down, fat bands per atom type and orbital.</li>
 <li><input disabled="" type="checkbox" checked=""> Bands from <code>EIGENVAL</code>/<code>PROCAR</code> (runs without a vasprun.xml).</li>
 <li><input disabled="" type="checkbox" checked=""> Corner names for cells that are not in the standard setting.</li>
-<li><input disabled="" type="checkbox"> Bands and DOS side by side in one figure.</li>
 <li><input disabled="" type="checkbox" checked=""> <strong>Quantum Espresso DOS and PDOS</strong> (<code>dos.x</code> <code>*.dos</code>, <code>projwfc.x</code>
 <code>*.pdos_tot</code> / <code>*.pdos_atm#…</code>, <code>E_F</code> and <code>nelec</code> from XML / <code>nscf.out</code>,
 single orbitals mapped from QE <code>ylmr2</code> order, SOC <code>j</code>-shells summed per l;
@@ -299,8 +311,6 @@ QE 7.5).</li>
 in the existing Charge Density window (2D slices, 3D isosurfaces,
 difference mode, enclosed charge; checked on QE 7.5 <code>pp.x</code> total and spin
 density for B2 FeCo).</li>
-<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
-<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
 </ul>
 <h2 id="file-formats"><a class="header" href="#file-formats">File formats</a></h2>
 <ul>

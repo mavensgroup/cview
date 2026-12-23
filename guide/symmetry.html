@@ -56,7 +56,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
+            window.path_to_searchindex_js = "../searchindex-ed6a256d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-86b7d578.js"></script>
@@ -219,6 +219,8 @@ where $r$ and $r’$ are atomic positions of the same species.</li>
 <li>Converting to the primitive or conventional cell puts the atoms exactly on their symmetric places, so they can move by up to the tolerance. The System Log gives the largest shift.</li>
 </ul>
 <p>The SPR-KKR potential writer keeps its own strict tolerance of 0.0001 Å.</p>
+<h3 id="large-cells"><a class="header" href="#large-cells">Large cells</a></h3>
+<p>The search runs in the background: the Symmetry and Band Path pages show <em>Searching…</em> and the window stays usable. Its time grows steeply with the number of atoms (a rock-salt supercell: 512 atoms 2 s, 1,000 atoms about 30 s, and the looser-tolerance check takes twice that again), and once started it cannot be stopped. So for more than 500 atoms the pages do not search on their own: press <strong>Find Space Group</strong> or <strong>Find Band Path</strong>. For a supercell it is much faster to find the symmetry of the cell it was made from.</p>
 <p>Up to version 1.3.7 the tolerance was fixed at 0.0001 Å.</p>
 <h2 id="outputs"><a class="header" href="#outputs">Outputs</a></h2>
 <p>The module returns a <code>SymmetryInfo</code> struct containing:</p>

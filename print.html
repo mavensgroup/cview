@@ -57,7 +57,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c6f1a049.js";
+            window.path_to_searchindex_js = "searchindex-ed6a256d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-86b7d578.js"></script>
@@ -213,7 +213,7 @@
 
 <p><a href="https://mavens-group.github.io/">The Mavens Group</a></p>
 
-<p class="version">v1.4.0 (2026)</p>
+<p class="version">v1.5.0 (2026)</p>
 
 </div>
 
@@ -1009,6 +1009,8 @@ where $r$ and $r’$ are atomic positions of the same species.</li>
 <li>Converting to the primitive or conventional cell puts the atoms exactly on their symmetric places, so they can move by up to the tolerance. The System Log gives the largest shift.</li>
 </ul>
 <p>The SPR-KKR potential writer keeps its own strict tolerance of 0.0001 Å.</p>
+<h3 id="large-cells"><a class="header" href="#large-cells">Large cells</a></h3>
+<p>The search runs in the background: the Symmetry and Band Path pages show <em>Searching…</em> and the window stays usable. Its time grows steeply with the number of atoms (a rock-salt supercell: 512 atoms 2 s, 1,000 atoms about 30 s, and the looser-tolerance check takes twice that again), and once started it cannot be stopped. So for more than 500 atoms the pages do not search on their own: press <strong>Find Space Group</strong> or <strong>Find Band Path</strong>. For a supercell it is much faster to find the symmetry of the cell it was made from.</p>
 <p>Up to version 1.3.7 the tolerance was fixed at 0.0001 Å.</p>
 <h2 id="outputs"><a class="header" href="#outputs">Outputs</a></h2>
 <p>The module returns a <code>SymmetryInfo</code> struct containing:</p>
@@ -1109,7 +1111,7 @@ I_{calc} &amp;= |F_{hkl}|^2 \times LP(\theta)
 <h2 id="algorithm-grid-based-geometric-insertion"><a class="header" href="#algorithm-grid-based-geometric-insertion">Algorithm: Grid-Based Geometric Insertion</a></h2>
 <p>The analysis does not rely on Voronoi decomposition but rather a robust <strong>Grid Probe Method</strong>.</p>
 <h3 id="1-grid-generation"><a class="header" href="#1-grid-generation">1. Grid Generation</a></h3>
-<p>A regular fractional grid is superimposed over the unit cell. The configured value is a target grid spacing in Å; the engine default is 0.25 Å and the UI initially uses 0.3 Å. The number of divisions along each axis comes from the <em>interplanar</em> spacings ($d_a = V / |b \times c|$, and cyclic), so the configured value is the perpendicular sample spacing whatever the cell shape — for an orthogonal cell $d_a = |a|$.
+<p>A regular fractional grid is superimposed over the unit cell. The configured value is a target grid spacing in Å; the engine default is 0.25 Å and the UI initially uses 0.3 Å. The number of divisions along each axis comes from the <em>interplanar</em> spacings ($d_a = V / |b \times c|$, and cyclic), so the configured value is the perpendicular sample spacing whatever the cell shape — for an orthogonal cell $d_a = |a|$. A sheared cell is sampled through the shortest cell of the same lattice, so the result does not depend on which cell describes the crystal; positions are given in your cell.
 $$P_{grid} = u \cdot a + v \cdot b + w \cdot c \quad \text{where } u,v,w \in [0, 1]$$</p>
 <h3 id="2-distance-field-calculation"><a class="header" href="#2-distance-field-calculation">2. Distance Field Calculation</a></h3>
 <p>For every point on the grid, the algorithm calculates the Euclidean distance to the nearest atomic surface. This accounts for Periodic Boundary Conditions (PBC) by checking nearest neighbor images.
@@ -1119,7 +1121,7 @@ Where $R_{vdw}$ is the Van der Waals radius of the atom.</p>
 <p>A geometric probe (representing a gas molecule or ion) with radius $R_{probe}$ is tested at each grid point. A point is considered a “Void” if:
 $$D_{surf} &gt; R_{probe}$$</p>
 <h3 id="4-largest-sphere-search"><a class="header" href="#4-largest-sphere-search">4. Largest-Sphere Search</a></h3>
-<p>The implementation tracks the sampled point with the greatest clearance from every atomic surface, then refines it off the grid with a compass search on the continuous distance function. A pattern search is used rather than a gradient step because several atoms are equidistant at a maximum, so the gradient is discontinuous there. The reported radius is therefore <em>not</em> quantized by the grid spacing — which matters, because at 0.25 Å the quantization error is wide enough to straddle Li$^+$ (0.76 Å) and Mg$^{2+}$ (0.72 Å).</p>
+<p>The implementation takes every sampled maximum that could still turn out to be the largest, and refines each off the grid on the continuous distance function. Each step moves away from all the nearest atoms at once, until they surround the point. The radius is therefore the same on a coarse grid as on a fine one; the void fraction is a count of grid points and does depend on the spacing (try a finer one to see how much).</p>
 <p>It reports that single global maximum as <code>max_sphere_center</code>; it does not cluster connected void regions into separate cavities.</p>
 <h3 id="5-interstitial-site-search"><a class="header" href="#5-interstitial-site-search">5. Interstitial Site Search</a></h3>
 <p>The largest sphere answers <em>how big is the biggest hole</em>. The site search answers <em>where are all the holes</em>, which is the question that matters before an intercalation study.</p>
@@ -1132,7 +1134,7 @@ Read the output as a screen to run *before* a DFT/NEB calculation, never as a su
 </code></pre>
 <h2 id="performance"><a class="header" href="#performance">Performance</a></h2>
 <p>Sampling the distance field is the whole cost of the analysis, and both the void numbers and the site list come out of a single sweep rather than two.</p>
-<p>Each atom is expanded into its 27 periodic images once, up front, so the minimum-image search disappears from the inner loop, and a uniform cell list reduces that loop to a local neighbourhood scan whose cost does not grow with the number of atoms. On an 18-core machine a 216-atom cell at $0.15,\text{\AA}$ takes about 80 ms whether it is orthogonal or sheared; a 1000-atom cell over 25M grid points takes about 1.1 s.</p>
+<p>Each atom is expanded into its nearby periodic images once, up front, so the minimum-image search disappears from the inner loop, and a uniform cell list reduces that loop to a local neighbourhood scan whose cost does not grow with the number of atoms. On an 18-core machine a 216-atom cell at $0.15,\text{\AA}$ takes about 80 ms whether it is orthogonal or sheared; a 1000-atom cell over 25M grid points takes about 1.1 s.</p>
 <p>The sweep runs on a worker thread, so the window stays responsive, and it is cancelled if you start another before it finishes.</p>
 <h2 id="presets-and-data"><a class="header" href="#presets-and-data">Presets and Data</a></h2>
 <p>The module includes standard probe definitions for common applications:</p>
@@ -1325,7 +1327,7 @@ Where:</p>
 <tr><th style="text-align: left">Section</th><th style="text-align: left">Entry</th><th style="text-align: left">Reads</th></tr>
 </thead>
 <tbody>
-<tr><td style="text-align: left"><strong>Volumetric</strong></td><td style="text-align: left"><a href="#charge-density-visualization">Charge Density…</a></td><td style="text-align: left">VASP <code>CHGCAR</code> (charge and magnetization density), XSF (<code>*.xsf</code> 3D datagrid), Gaussian Cube (<code>*.cube</code> / <code>*.cub</code>), and Quantum ESPRESSO <code>pp.x</code> <code>filplot</code>, with difference mode, 2D slices and 3D isosurfaces</td></tr>
+<tr><td style="text-align: left"><strong>Volumetric</strong></td><td style="text-align: left"><a href="#charge-density-visualization">Charge Density…</a></td><td style="text-align: left">VASP <code>CHGCAR</code> (charge and magnetization density), <code>LOCPOT</code> (local potential) and <code>ELFCAR</code> (ELF), XSF (<code>*.xsf</code> 3D datagrid), Gaussian Cube (<code>*.cube</code> / <code>*.cub</code>), and Quantum ESPRESSO <code>pp.x</code> <code>filplot</code>, with difference mode, 2D slices and 3D isosurfaces</td></tr>
 <tr><td style="text-align: left"><strong>Electronic</strong></td><td style="text-align: left"><a href="#density-of-states">Density of States…</a></td><td style="text-align: left">VASP <code>DOSCAR</code> or <code>vasprun.xml</code>, Quantum ESPRESSO <code>dos.x</code> (<code>*.dos</code>) / <code>projwfc.x</code> (<code>*.pdos_tot</code>, <code>*.pdos_atm#…</code>), SPR-KKR <code>*.dos</code>: total, per atom type, per atom and per orbital, spin-resolved</td></tr>
 <tr><td style="text-align: left"></td><td style="text-align: left"><a href="#band-structure">Band Structure…</a></td><td style="text-align: left">VASP <code>vasprun.xml</code>, <code>EIGENVAL</code>, <code>PROCAR</code>; Quantum ESPRESSO bands XML (<code>data-file-schema.xml</code> / <code>&lt;prefix&gt;.xml</code>) and <code>bands.x</code> output (with <code>projwfc.x</code> fat bands): bands along the k-path, spin-resolved, fat bands per atom type, chosen atoms and orbital, and spin direction in VASP spin–orbit runs</td></tr>
 <tr><td style="text-align: left"></td><td style="text-align: left"><a href="#bloch-spectral-function">Bloch Spectral Function…</a></td><td style="text-align: left">SPR-KKR <code>*.bsf</code>: A(k, E) along the k-path or on a plane of k, total, per spin, spin polarisation, per site</td></tr>
@@ -1335,22 +1337,73 @@ Where:</p>
 <p>See <a href="#to-do">To Do</a> for upcoming post-processing tools.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="charge-density-visualization"><a class="header" href="#charge-density-visualization">Charge Density Visualization</a></h1>
-<p>The Charge Density module allows for the visual analysis of 3D volumetric data generated by <em>ab-initio</em> codes: VASP <code>CHGCAR</code>, <strong>XSF</strong> (<code>*.xsf</code>, <code>BEGIN_DATAGRID_3D</code> from Quantum ESPRESSO <code>pp.x</code>, Wannier90, XCrySDen), <strong>Gaussian Cube</strong> (<code>*.cube</code> / <code>*.cub</code>, from QE <code>pp.x</code>, CP2K, GPAW, ORCA, Gaussian), and <strong>Quantum ESPRESSO <code>pp.x</code> <code>filplot</code></strong> files. Open it from <strong>Post-process → Charge Density…</strong> (see <a href="#post-processing">Post-processing</a>), or open a volumetric <code>.xsf</code>, <code>.cube</code> or <code>pp.x</code> <code>filplot</code> file directly via <strong>File → Open</strong>.</p>
+<p>The Charge Density module allows for the visual analysis of 3D volumetric data generated by <em>ab-initio</em> codes: VASP <code>CHGCAR</code> (and <a href="#local-potential-and-elf"><code>LOCPOT</code> and <code>ELFCAR</code></a>), <strong>XSF</strong> (<code>*.xsf</code>, <code>BEGIN_DATAGRID_3D</code> from Quantum ESPRESSO <code>pp.x</code>, Wannier90, XCrySDen), <strong>Gaussian Cube</strong> (<code>*.cube</code> / <code>*.cub</code>, from QE <code>pp.x</code>, CP2K, GPAW, ORCA, Gaussian), and <strong>Quantum ESPRESSO <code>pp.x</code> <code>filplot</code></strong> files. Open it from <strong>Post-process → Charge Density…</strong> (see <a href="#post-processing">Post-processing</a>), or open a volumetric <code>.xsf</code>, <code>.cube</code> or <code>pp.x</code> <code>filplot</code> file directly via <strong>File → Open</strong>.</p>
 <p>The window has two pages, chosen at the top: <strong>Slice (2D)</strong> and <strong>3D Isosurface</strong>. Both use the files, difference mode and density channel selected on the right; every change applies immediately to both. The sliders you drag to shape the picture sit in a bar under the view and change with the page: slice position (or hkl offset) and number of isolines for the slice; the |ρ| histogram, isovalue and opacity for 3D.</p>
 <h2 id="core-features"><a class="header" href="#core-features">Core Features</a></h2>
-<h3 id="2d-slice-extraction"><a class="header" href="#2d-slice-extraction">2D Slice Extraction</a></h3>
-<p>The Slice page uses a high-precision 2D slice extraction technique coupled with a <strong>marching squares</strong> algorithm for isoline generation.</p>
-<p>Slices can be defined in two ways:</p>
-<ol>
-<li><strong>Crystallographic Planes</strong>: Fast slicing perpendicular to the primary lattice vectors (XY, XZ, YZ planes) at a specific fractional coordinate.</li>
-<li><strong>Miller Planes</strong>: General slicing along any $(hkl)$ index. The internal engine interpolates the 3D grid data onto the specified arbitrary plane.</li>
-</ol>
+<h3 id="2d-slices"><a class="header" href="#2d-slices">2D Slices</a></h3>
+<p>The Slice page cuts a plane through the data and draws it as a figure ready for a paper: a smooth colour map, contour lines at round values, the atoms and the outline of the cell. What the page shows is what <strong>Save Figure</strong> writes.</p>
+<p><strong>Plane</strong> chooses the cut:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Plane</th><th style="text-align: left">What it cuts</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><strong>XY / XZ / YZ face</strong></td><td style="text-align: left">Parallel to a face of the cell; the slider sets the fractional coordinate along the third axis</td></tr>
+<tr><td style="text-align: left"><strong>(h k l) plane</strong></td><td style="text-align: left">Any lattice plane; the slider moves it across the cell</td></tr>
+<tr><td style="text-align: left"><strong>Through three atoms</strong></td><td style="text-align: left">The plane of a bond angle. Type three atom numbers (from 1, in the file’s order; <strong>Names → Element and number</strong> shows them). The line from the first to the second lies level, and each atom is taken at its periodic image nearest to the first</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Show</strong> gives one cell, or a rectangle 1, 2 or 3 times as large filled with the periodic images.</li>
+<li>The figure is to scale: one Å is as long down as across, and an oblique cell has its own angle. The horizontal axis runs along the direction it names, such as <code>a</code> or <code>[1 −1 0]</code>; <code>⊥</code> is the direction across it in the plane.</li>
+<li>Between the file’s grid points the values are interpolated with cubics (Catmull–Rom), which keep the file’s value at every grid point. Nothing is smoothed.</li>
+<li>The line under the plot shows the position under the pointer, in the plane and in fractional coordinates, and the value there.</li>
+</ul>
+<p><strong>Colours</strong></p>
+<ul>
+<li><strong>Range</strong>, when empty, is set from the whole cell, not from the slice. Colours therefore keep their meaning while you move the plane. It leaves out the extremes at the nuclei, which would otherwise take up the whole scale. The colour bar ends in a point where values lie beyond it. Type either end to fix it, for example to compare two compounds.</li>
+<li><strong>Scale</strong> can be logarithmic, which shows bonding and interstitial regions together with the atoms.</li>
+<li><strong>Map</strong> is the plot style’s own by default. Data with two signs (magnetization, differences, orbitals) get red–white–blue with white at zero and equal ends.</li>
+<li>Switch <strong>Colour map</strong> off for contour lines alone.</li>
+</ul>
+<p><strong>Contours</strong></p>
+<ul>
+<li>The slider sets about how many; they are placed at round values, spaced evenly or as 1, 2, 5, 10 … Type <strong>Levels</strong> to choose them yourself.</li>
+<li>Of data with two signs, negative contours are dashed, and the zero line is left out.</li>
+<li><strong>Lines → Auto</strong> draws each contour in black or white, whichever shows on the colour below it. <strong>Write values on the lines</strong> labels them where there is room.</li>
+</ul>
+<p><strong>Atoms</strong> within the distance given are shown: filled in the plane (to 0.05 Å), open circles off it. Where their names do not all fit, each name is written once; atoms of one element share a colour.</p>
+<p><strong>Where it cuts</strong> adds a small picture of the cell and the plane beside the figure (drag it to turn it). It is not part of the saved figure.</p>
 <h3 id="density-channels"><a class="header" href="#density-channels">Density Channels</a></h3>
 <p>For spin-polarized calculations, CView supports extracting specific electronic components:</p>
 <ul>
 <li><strong>Total Density</strong>: Standard $\rho_{up} + \rho_{down}$.</li>
 <li><strong>Spin-Up / Spin-Down</strong>: Isolated individual spin channels.</li>
-<li><strong>Magnetization</strong>: The difference $\rho_{up} - \rho_{down}$. This channel automatically applies a diverging colormap to clearly delineate positive and negative magnetic moments.</li>
+<li><strong>Magnetization</strong>: The difference $\rho_{up} - \rho_{down}$. It is drawn with white at zero.</li>
+</ul>
+<p>The <code>CHGCAR</code> of a non-collinear run holds the magnetization as a vector. CView shows its component along the spin axis ($m_z$ in the frame of <code>SAXIS</code>), and takes spin-up and spin-down along that axis too.</p>
+<h3 id="local-potential-and-elf"><a class="header" href="#local-potential-and-elf">Local Potential and ELF</a></h3>
+<p><code>LOCPOT</code> and <code>ELFCAR</code> have the layout of a <code>CHGCAR</code> but hold other things, and are shown as what they are:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">File</th><th style="text-align: left">Values</th><th style="text-align: left">Two spin grids are</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><code>CHGCAR</code></td><td style="text-align: left">density × cell volume, shown in e/Å³</td><td style="text-align: left">total and ρ↑ − ρ↓</td></tr>
+<tr><td style="text-align: left"><code>LOCPOT</code></td><td style="text-align: left">local potential in eV, shown as written</td><td style="text-align: left">V↑ and V↓</td></tr>
+<tr><td style="text-align: left"><code>ELFCAR</code></td><td style="text-align: left">electron localization function, 0 to 1</td><td style="text-align: left">ELF↑ and ELF↓</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Channels</strong> of a spin-polarized <code>LOCPOT</code> or <code>ELFCAR</code> are the average of the two spins, each spin, and up − down. For a non-collinear <code>LOCPOT</code> they are along the spin axis (<code>SAXIS</code>).</li>
+<li>What a <code>LOCPOT</code> holds depends on the run: with <code>LVTOT</code> the whole local potential, with <code>LVHAR</code> the ionic and Hartree parts without exchange-correlation.</li>
+<li><strong>3D page</strong>: the isovalue is in eV (or a plain number for ELF). A potential that is negative everywhere opens with the − surface, at V = −isovalue. A potential has no charge to enclose, so <strong>Set by</strong> and the presets are off, and the report gives volumes, the cell average and the range.</li>
+<li><strong>Difference mode</strong> needs two files of the same kind.</li>
+<li>The files are told apart by name: it must contain <code>LOCPOT</code> or <code>ELFCAR</code> (<code>LOCPOT_slab</code> works). Nothing inside the file says which it is.</li>
 </ul>
 <h2 id="difference-density-maps"><a class="header" href="#difference-density-maps">Difference Density Maps</a></h2>
 <p>A powerful feature of the module is the <strong>Difference Mode</strong>. You can load any two compatible volumetric files (CHGCAR, XSF, Cube or QE <code>pp.x</code> on the same grid, e.g. a combined system and an isolated adatom) to compute and visualize charge transfer.</p>
@@ -1362,14 +1415,14 @@ Where:</p>
 <li><strong>Spin-polarized QE / Cube / XSF runs.</strong> Because <code>pp.x</code>, Cube and XSF store one scalar grid per file, CView automatically pairs matching total and spin files in the same directory when their grid, unit cell and atoms match: QE <code>pp.x</code> <code>filplot</code> pairs <code>plot_num = 0</code> with <code>plot_num = 6</code> regardless of filename; Cube and XSF pair matching stems such as <code>*_rho</code> + <code>*_spin</code> (<code>*_charge</code>/<code>*_tot</code> + <code>*_mag</code>/<code>*_spol</code>) or <code>*_up</code> + <code>*_dn</code> (<code>*_down</code>/<code>*_alpha</code>/<code>*_beta</code>), unlocking all four channels (<strong>Total</strong>, <strong>Spin-up</strong>, <strong>Spin-down</strong>, <strong>Magnetization</strong>). You can also attach any spin-polarization file manually with <strong>Load Spin Density (ρ↑ − ρ↓)</strong>. Single signed fields (such as a standalone <code>plot_num = 6</code> file, difference grid, or Wannier orbital) are also detected automatically on the 3D page and shown with ± lobes.</li>
 </ul>
 <p>The software calculates $\Delta\rho(r) = \rho_A(r) - \rho_B(r)$ on the fly, allowing you to visually identify regions of electron accumulation and depletion.</p>
-<blockquote class="blockquote-tag blockquote-tag-tip">
-<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M8 1.5c-2.363 0-4 1.69-4 3.75 0 .984.424 1.625.984 2.304l.214.253c.223.264.47.556.673.848.284.411.537.896.621 1.49a.75.75 0 0 1-1.484.211c-.04-.282-.163-.547-.37-.847a8.456 8.456 0 0 0-.542-.68c-.084-.1-.173-.205-.268-.32C3.201 7.75 2.5 6.766 2.5 5.25 2.5 2.31 4.863 0 8 0s5.5 2.31 5.5 5.25c0 1.516-.701 2.5-1.328 3.259-.095.115-.184.22-.268.319-.207.245-.383.453-.541.681-.208.3-.33.565-.37.847a.751.751 0 0 1-1.485-.212c.084-.593.337-1.078.621-1.489.203-.292.45-.584.673-.848.075-.088.147-.173.213-.253.561-.679.985-1.32.985-2.304 0-2.06-1.637-3.75-4-3.75ZM5.75 12h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5ZM6 15.25a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 0 1.5h-2.5a.75.75 0 0 1-.75-.75Z"></path></svg>Tip</p>
-<p>CView utilizes Cairo for high-fidelity 2D rendering. When a slice is drawn, atoms near the slice plane are geometrically projected onto the 2D canvas, using standard CPK colors for easy chemical identification.</p>
-</blockquote>
 <h3 id="exporting"><a class="header" href="#exporting">Exporting</a></h3>
-<p>Slices can be instantly exported as high-resolution <code>png</code> or <code>pdf</code> images directly from the visualization tab, complete with isolines, heatmaps, and atomic projections.</p>
-<p>The <strong>Export Data (NumPy .npy)</strong> action also saves the raw 2D slice as a float64 NumPy array with a JSON sidecar containing the axis extents and labels.</p>
-<p><strong>Export Configuration</strong>: Settings (font sizes, colorbar tick labels, line thickness) are read <strong>live</strong> from the Preferences dialog at the moment you click export — not when the window opens. This ensures your exports always match your current preferences.</p>
+<p>In the row above the figure, as in the DOS and band windows:</p>
+<ul>
+<li><strong>Style</strong>: a matplotlib style, shared with the <a href="#plot-style">DOS</a> and band plots. It sets the fonts, their sizes, the text and page colours, the width of the contours (<code>contour.linewidth</code>, else half of <code>lines.linewidth</code>; <strong>Lines</strong> changes it) and the largest size of the figure; the page is cut to the slice’s shape, so there are no empty bands. With <em>science, nature</em>, for example, a slice fits a single column.</li>
+<li><strong>Save Figure…</strong> writes PDF, SVG or PNG. Text, contours and atoms are vectors in PDF and SVG; the colour map, and PNG files, have at least 300 dpi.</li>
+<li><strong>Matplotlib Script…</strong> writes a Python script and its data that draw the same figure with matplotlib: same size, limits, levels, label positions and colours. Edit it for anything CView has no control for.</li>
+<li><strong>Export Data…</strong> writes the slice’s values as a float64 array on a square grid (row 0 is the top of the picture), and a <code>.json</code> with the quantity, its unit, the ranges in Å, and the origin and directions of the plane in the crystal.</li>
+</ul>
 <hr>
 <h2 id="3d-isosurfaces"><a class="header" href="#3d-isosurfaces">3D Isosurfaces</a></h2>
 <p>The <strong>3D Isosurface</strong> page draws isosurfaces of the density together with the atoms and cell, on the GPU (OpenGL 3.3). In this mode the right-hand pane shows the 3D controls.</p>
@@ -1464,27 +1517,6 @@ Where:</p>
 "highlight_magnetic": {"threshold": 0.5, "color": [0.93, 0.68, 0.10]}
 </code></pre>
 <p><strong>Export Mesh</strong> writes the surfaces as OBJ (with colours) or PLY for Blender or ParaView.</p>
-<h2 id="advanced-features"><a class="header" href="#advanced-features">Advanced Features</a></h2>
-<h3 id="picture-in-picture-3d-preview"><a class="header" href="#picture-in-picture-3d-preview">Picture-in-Picture 3D Preview</a></h3>
-<p>When viewing a 2D slice, CView displays a <strong>3D miniature</strong> of the full crystal structure in the corner of the canvas. This preview shows:</p>
-<ul>
-<li>The complete unit cell with atoms rendered</li>
-<li>The orientation of the current slice plane highlighted</li>
-<li>Real-time updates as you change the slice position or Miller indices</li>
-</ul>
-<p><strong>Purpose</strong>: Helps maintain spatial context when inspecting arbitrary $(hkl)$ planes — you always know where the slice is cutting through the structure.</p>
-<p><strong>Location</strong>: Top-right corner of the charge density window (semi-transparent overlay).</p>
-<h3 id="hkl-plane-polygon-clipping"><a class="header" href="#hkl-plane-polygon-clipping">HKL Plane Polygon Clipping</a></h3>
-<p>For <strong>Miller plane slices</strong> (non-orthogonal cuts), CView computes the exact intersection polygon:</p>
-<p><strong>Example</strong>: In a cubic cell, the $(111)$ plane intersects three edges → <strong>triangular slice region</strong></p>
-<p><strong>Implementation</strong>:</p>
-<ul>
-<li>Computes plane-cell boundary intersections geometrically</li>
-<li>Clips the heatmap and isolines to the polygon boundary</li>
-<li>Renders the polygon outline for clarity</li>
-</ul>
-<p>This ensures the 2D visualization accurately reflects the crystallographic geometry, not just a rectangular crop.</p>
-<p><strong>Visual cue</strong>: The slice boundary polygon is drawn in a contrasting color (e.g., white on dark background).</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="density-of-states"><a class="header" href="#density-of-states">Density of States</a></h1>
 <p><strong>Post-process → Density of States…</strong> plots a density of states written by a DFT code. It reads:</p>
@@ -1530,7 +1562,7 @@ Where:</p>
 <tr><td style="text-align: left"><strong>Spin split</strong> / <strong>Sum of spins</strong></td><td style="text-align: left">Spin up above, spin down mirrored below; or their sum</td></tr>
 <tr><td style="text-align: left"><strong>Total DOS</strong> / <strong>Spin along x, y, z</strong></td><td style="text-align: left">Non-collinear runs, in place of the two above (see below)</td></tr>
 <tr><td style="text-align: left"><strong>Per atom</strong></td><td style="text-align: left">Atom types only: plot each type per atom rather than per formula unit. The total is then hidden, because it is per formula unit</td></tr>
-<tr><td style="text-align: left"><strong>Total</strong></td><td style="text-align: left">Show or hide the filled total</td></tr>
+<tr><td style="text-align: left"><strong>Total</strong></td><td style="text-align: left">Show or hide the total, a thin line with a grey fill behind the coloured curves</td></tr>
 <tr><td style="text-align: left">Curve switches</td><td style="text-align: left">Show or hide each type or orbital. A curve keeps its colour when others are hidden</td></tr>
 <tr><td style="text-align: left"><strong>E − E<sub>F</sub> from / to</strong></td><td style="text-align: left">Energy window, eV</td></tr>
 <tr><td style="text-align: left"><strong>DOS max</strong></td><td style="text-align: left">Fixed upper limit of the DOS axis; 0 fits the visible curves</td></tr>
@@ -1539,6 +1571,7 @@ Where:</p>
 </div>
 <p>Per formula unit (SPR-KKR) or per cell (VASP, Quantum ESPRESSO) means each type is weighted by its sites in the cell and its concentration (for a CPA alloy component), so the type curves add up to the total.</p>
 <p>Curves of chosen atoms are per atom. Use them for a defect’s neighbours, for example, against the same element far from it.</p>
+<p>The window opens on the energies that hold states, within −8 to 4 eV: empty stretches at the ends are left out. Without a spin split the DOS axis starts at zero.</p>
 <p>When a plot has more curves than its style has colours, the colours start again with dashed lines.</p>
 <p>Move the pointer over the plot to read every curve at that energy; with spin split, the readout shows up / down.</p>
 <h2 id="vasp-specifics"><a class="header" href="#vasp-specifics">VASP specifics</a></h2>
@@ -1568,6 +1601,7 @@ Where:</p>
 <p>On loading, the <strong>Structure Info</strong> tab reports the electrons below E<sub>F</sub> and the spin moment (up − down, μ<sub>B</sub>) for the whole cell or formula unit, and per atom of each type. The same numbers appear in one line under the plot.</p>
 <p>For VASP, the cell totals are the DOSCAR’s own running electron count (its integrated-DOS columns), read from the file. This matches <code>NELECT</code> and the magnetization in the OUTCAR. Per-type counts are not in the file, so CView integrates the projected DOS to get them. That integral can be badly wrong when the DOS has spikes too narrow for its energy grid, which is common with the tetrahedron method (<code>ISMEAR = -5</code>) and localized f states. CView checks the integral of the total DOS against VASP’s count. When they disagree, it still shows the per-type counts, marks them as in doubt, and explains why in the System Log.</p>
 <p>CView also compares the count with <code>NELECT</code> (from the OUTCAR beside a DOSCAR, or from the <code>vasprun.xml</code> itself). When they disagree (too few k-points, for example), CView logs a warning and marks the counts as in doubt; the plot is drawn as usual.</p>
+<p><strong>Energy grid.</strong> A DOSCAR gives its energies to 0.001 eV only. CView takes the evenly spaced grid from the file’s header, which has eight digits, so the integrals are not off by the rounding.</p>
 <p><strong>DOSCAR of a relaxation.</strong> In a run with <code>NSW</code> above 1, VASP writes the last step’s total DOS and electron count to the DOSCAR divided by <code>NSW</code>, however many steps it took, but leaves the projected DOS whole. With <code>NSW = 99</code> the total is 99 times too small and lies under its own parts. CView multiplies the total back. It takes <code>NSW</code> from the <code>OUTCAR</code>, <code>vasprun.xml</code> or <code>INCAR</code> beside the DOSCAR, and does this only when the electron count confirms it. The line under the plot, the System Log and the exported files say so. With none of those files beside it, the total is drawn as written and the System Log warns that the parts exceed it. A <code>vasprun.xml</code> does not have this problem.</p>
 <p>For SPR-KKR, all counts are integrals over the file’s energy window only. Semicore states below the window are not counted, so the electron counts are valence counts in that window. The <code>.dos</code> file holds atom types and s, p, d, f sums only, so single orbitals and atoms cannot be shown. The moments should match the spin moments in SPR-KKR’s output, up to sign. SPR-KKR may print the moment with the opposite sign, depending on its spin quantisation axis.</p>
 <h2 id="plot-style"><a class="header" href="#plot-style">Plot style</a></h2>
@@ -1581,7 +1615,16 @@ Where:</p>
 <li>legend frame and placement (<code>legend.loc</code>, including <code>best</code>)</li>
 <li>colour cycle (<code>axes.prop_cycle</code>)</li>
 </ul>
-<p>Anything a style leaves out keeps matplotlib’s default, so with no style the figure looks like plain matplotlib. CView never picks a figure size of its own.</p>
+<p>Anything a style leaves out keeps matplotlib’s default, so with no style the figure looks like plain matplotlib. CView never picks a figure size of its own: draw each figure at the size it will have in print (<code>figure.figsize</code>), and its text and lines come out as the style says.</p>
+<p>What CView settles itself, in every plot:</p>
+<ul>
+<li><strong>Margins</strong> fit the labels, as <code>figure.constrained_layout.use</code> does; <code>figure.subplot.*</code> is not used. A label longer than the page is high gets smaller.</li>
+<li><strong>The legend</strong> goes above the axes when every place inside would cover a curve, and always in band plots. A <code>legend.loc</code> other than <code>best</code> is kept.</li>
+<li><strong>Colours</strong> of the cycle that look like <code>text.color</code> are passed over, since totals and reference lines take that colour.</li>
+<li><strong>Guides</strong> (the corners of a k-path) take <code>grid.color</code> and <code>grid.linewidth</code>. On a dark colour map the Fermi level is white.</li>
+<li><strong>Contours</strong> take <code>contour.linewidth</code>, or half of <code>lines.linewidth</code> when that is not set.</li>
+<li><strong>Symbols</strong> of quantities are italic (<em>E</em>, <em>k</em>, <em>ρ</em>), units and names upright.</li>
+</ul>
 <p>Choose the style with <strong>Style</strong> in the window’s toolbar, or in <strong>Preferences → Export / Plot → Plot Style</strong>. Name it the way <code>plt.style.use</code> does:</p>
 <div class="table-wrapper">
 <table>
@@ -1598,12 +1641,13 @@ Where:</p>
 </tbody>
 </table>
 </div>
-<p>Separate several styles with commas to apply them in order, as matplotlib does (<code>mavens, mavens-1col</code>). A name CView cannot find is reported in the System Log and skipped.</p>
+<p>Separate several styles with commas to apply them in order, as matplotlib does (<code>mystyle, mystyle-1col</code>). A name CView cannot find is reported in the System Log and skipped.</p>
 <p>Notes:</p>
 <ul>
 <li>SciencePlots’ <code>science</code> style is not the <em>Science</em> journal’s. <em>Nature</em>‘s own figure guide asks for sans-serif text of 5–7 pt, 89 mm (single column) or 183 mm (double column) wide, editable text with embedded fonts, and a colour-blind-safe palette without red/green pairs. <code>science, nature</code> gives the size and fonts, but its colour cycle is SciencePlots’ (it includes green and red). For a palette Nature recommends, use a style of your own with that <code>axes.prop_cycle</code>.</li>
 <li>LaTeX is not run (<code>text.usetex</code> is ignored), so <code>science</code> text uses the style’s serif font rather than Computer Modern.</li>
-<li><code>savefig.bbox: tight</code> crops matplotlib’s saved figure to its contents. CView keeps the <code>figure.figsize</code> size and fits the axes to the labels inside it, as <code>figure.constrained_layout.use</code> does.</li>
+<li><code>savefig.bbox: tight</code> crops matplotlib’s saved figure to its contents. CView keeps the <code>figure.figsize</code> size.</li>
+<li>For your own style: about 1.2 pt for <code>lines.linewidth</code> suits a one-column figure (3.4 in), and <code>lines.dash_capstyle: butt</code> keeps the gaps of thin dashed lines open.</li>
 <li>Fonts: matplotlib ships its own copies of DejaVu Sans and DejaVu Serif, so it always has them; CView uses the fonts installed on your system. When a style’s font is missing (DejaVu Serif for <code>science</code> is often not installed, and DejaVu is rarely installed on Windows or macOS), CView uses the next font in the style’s list and says so in the System Log. Text widths then differ slightly from matplotlib’s; install the font to match exactly.</li>
 <li>The canvas shows the figure at its real proportions, scaled to fit the window, so the screen shows what Save Figure writes.</li>
 </ul>
@@ -1675,7 +1719,7 @@ reciprocal
 </ul>
 <h2 id="the-plot-2"><a class="header" href="#the-plot-2">The plot</a></h2>
 <ul>
-<li><strong>Path.</strong> Energies are plotted against the distance along the k-path (Å⁻¹, with the 2π included). The path’s corner points are ticks along the x axis, each with a line down the axes. Where the path jumps from one point to another (for example <code>X|R</code>), the bands are broken and no distance is added.</li>
+<li><strong>Path.</strong> Energies are plotted against the distance along the k-path (Å⁻¹, with the 2π included). The path’s corner points are ticks along the x axis, each with a thin line down the axes. Where the path jumps from one point to another (for example <code>X|R</code>), the bands are broken and no distance is added.</li>
 <li><strong>Point names.</strong>
 <ul>
 <li>A line-mode <code>KPOINTS</code> beside the file names the points: <code>0.5 0.0 0.0 ! X</code>, or the name as a fourth column without the <code>!</code>.</li>
@@ -1683,7 +1727,7 @@ reciprocal
 <li>A corner that is none of these points is left unnamed, and the System Log says why.</li>
 </ul>
 </li>
-<li><strong>Spins.</strong> A spin-polarized run opens with <strong>Side by side</strong>: two panels, spin up and spin down, sharing the energy axis (matplotlib’s <code>plt.subplots(1, 2, sharey=True)</code>; the figure keeps the style’s size). <strong>Overlaid</strong> draws both in one panel, spin up solid and spin down dashed. <strong>Spin up</strong> and <strong>Spin down</strong> draw one channel. With fat bands, the legend is on the spin-up panel.</li>
+<li><strong>Spins.</strong> A spin-polarized run opens with <strong>Side by side</strong>: two panels, spin up and spin down, sharing the energy axis (matplotlib’s <code>plt.subplots(1, 2, sharey=True)</code>; the figure keeps the style’s size). <strong>Overlaid</strong> draws both in one panel, spin up solid and spin down dashed. <strong>Spin up</strong> and <strong>Spin down</strong> draw one channel. The legend, if there is one, is above the plot.</li>
 <li><strong>E<sub>F</sub>.</strong> A non-self-consistent band run (<code>ICHARG = 11</code>) works E<sub>F</sub> out again from the k-points of its path, which is wrong for a metal (by 0.15 eV for bcc Fe). So CView looks for the self-consistent run it started from, and measures energies from that run’s E<sub>F</sub>:
 <ul>
 <li>It looks at the <code>*vasprun*.xml</code> files in the band run’s folder, the folder above, and that folder’s other subfolders, or at the <code>EIGENVAL</code> of a folder without one.</li>
@@ -1696,18 +1740,17 @@ reciprocal
 </ul>
 <h2 id="fat-bands"><a class="header" href="#fat-bands">Fat bands</a></h2>
 <p><strong>Load Fat Bands</strong> reads the orbital projections, which needs a run with <code>LORBIT</code> set. These projections are most of a <code>vasprun.xml</code> (about 500 MB for 47 atoms, 234 bands and 280 k-points). CView streams them on a worker and adds them up per atom type and orbital as it reads, so this takes a few seconds and very little memory.</p>
-<p>One switch then appears per atom type and orbital the run has weight in (Ti s, Ti p, Ti d, S s, S p, …), each with its colour. A switched-on choice is drawn as dots on the bands:</p>
+<p>One switch then appears per atom type and orbital the run has weight in (Ti s, Ti p, Ti d, S s, S p, …), drawn, when switched on, as ribbons along the bands:</p>
 <ul>
-<li><strong>Weight.</strong> A dot’s weight is the band’s projection on that orbital, summed over all atoms of the type. It is below 1, since projections inside the atomic spheres miss the charge between them.</li>
-<li><strong>Size.</strong> A dot’s area is its weight × <strong>Dot size</strong>: matplotlib’s <code>s</code>, in pt², for a weight of 1. Weights below 0.01 are left out.</li>
-<li><strong>Colours.</strong> In fat-band mode the band lines take the text colour. Each choice keeps the same colour whichever others are switched on.</li>
+<li><strong>Width.</strong> A ribbon is as wide as the band’s weight on that orbital, summed over all atoms of the type: <strong>Ribbon width</strong> (pt) where the weight is 1. The weight is below 1, since projections inside the atomic spheres miss the charge between them. Ribbons under 0.3 pt are left out.</li>
+<li><strong>Overlap.</strong> Narrow ribbons lie on wide ones, so a band with two characters shows both.</li>
+<li><strong>Colours.</strong> The band lines are thin and in the text colour. A choice takes the first colour of the style that no other has, and keeps it whichever others are switched on.</li>
 </ul>
 <p><strong>Single orbitals</strong> offers each orbital (p<sub>y</sub>, d<sub>xy</sub>, d<sub>z²</sub>, …) instead of s, p, d, f. It needs <code>LORBIT = 11</code>.</p>
 <p><strong>Atoms.</strong> Type atom numbers (<code>3, 5-8</code>, from 1 in the POSCAR’s order) and press Enter, or use <strong>From Selection</strong> to take the atoms selected in the main view. CView reads the projections again and offers the orbitals of those atoms, summed, beside the atom types’.</p>
 <p>CView adds a note in the System Log when a band’s weight is far above 1. A normalised state cannot have that: it is probably a <em>ghost state</em> of the POTCAR. Such a band is flat and can lie in the gap, so check it before quoting a gap.</p>
 <h3 id="spin-direction-spinorbit-runs"><a class="header" href="#spin-direction-spinorbit-runs">Spin direction (spin–orbit runs)</a></h3>
-<p>In a non-collinear run the menu beside <strong>Load Fat Bands</strong> offers <strong>Spin along x, y, z</strong>. Every band then gets dots coloured by its spin projection on that axis, summed over all atoms: red for positive, blue for negative, with a colour bar. The axes are relative to the run’s <code>SAXIS</code>. The scale is symmetric and never goes beyond ±1. The values are projections inside the atomic spheres, so a fully polarised band shows somewhat less than 1.</p>
-<p>As in matplotlib, the dots are drawn under the lines. With a style that has thick lines, small weights can hide under them; a thinner <code>lines.linewidth</code> in your style helps.</p>
+<p>In a non-collinear run the menu beside <strong>Load Fat Bands</strong> offers <strong>Spin along x, y, z</strong>. Every band then gets a ribbon, half of <strong>Ribbon width</strong> wide, coloured by its spin projection on that axis, summed over all atoms: red for positive, blue for negative, with a colour bar. The axes are relative to the run’s <code>SAXIS</code>. The scale is symmetric and never goes beyond ±1. The values are projections inside the atomic spheres, so a fully polarised band shows somewhat less than 1.</p>
 <h2 id="style-and-saving"><a class="header" href="#style-and-saving">Style and saving</a></h2>
 <p>The plot follows the same <a href="#plot-style">matplotlib style</a> as the DOS window, chosen with <strong>Style</strong> in the toolbar or in Preferences. The figure size is the style’s <code>figure.figsize</code>.</p>
 <ul>
@@ -1721,7 +1764,7 @@ reciprocal
 <p><strong>Matplotlib Script…</strong> writes a Python script with its data beside it:</p>
 <ul>
 <li><code>name.csv</code>: the plotted bands, with NaN rows where the path jumps</li>
-<li><code>name.scatter.csv</code>: the fat-band dots, when shown</li>
+<li><code>name.ribbon.csv</code>: the ribbons of fat bands, when shown</li>
 </ul>
 <p>Running it draws the same figure with matplotlib itself: the same style, no figure size of its own, the same ticks, limits and legend place.</p>
 </li>
@@ -1806,7 +1849,7 @@ TASK     BSF
 <p>A non-relativistic run (IREL = 1) has identical spin channels, so they are not offered.</p>
 <h2 id="colour-scale"><a class="header" href="#colour-scale">Colour scale</a></h2>
 <ul>
-<li><strong>Log scale</strong> (the default) spans <strong>Decades</strong> below the largest value shown. Spectral peaks are much higher than the background, so a log scale shows both.</li>
+<li><strong>Log scale</strong> (the default) spans <strong>Decades</strong> below the largest value shown. Spectral peaks are much higher than the background, so a log scale shows both. It opens with as many decades (1 to 3) as lie between the background and the highest peak of the file, so the colours go to the bands.</li>
 <li><strong>Linear scale</strong> puts the top colour at <strong>Top at %</strong> of the largest value shown. A polarisation is always linear, from −top to +top.</li>
 <li><strong>Colours</strong>:
 <ul>
@@ -1818,7 +1861,7 @@ TASK     BSF
 <li><strong>E_F (Ry)</strong> sets the energy zero; <strong>File E_F</strong> goes back to the file’s.</li>
 </ul>
 <h2 id="style-and-saving-1"><a class="header" href="#style-and-saving-1">Style and saving</a></h2>
-<p>The plot follows the same <a href="#plot-style">matplotlib style</a> as the DOS and band windows. The figure size is the style’s <code>figure.figsize</code>. The colour bar takes its room from the axes as <code>fig.colorbar</code> does: 15 % of the width, after a 5 % gap.</p>
+<p>The plot follows the same <a href="#plot-style">matplotlib style</a> as the DOS and band windows. The figure size is the style’s <code>figure.figsize</code>. The colour bar stands beside the axes, as high as they are.</p>
 <ul>
 <li><strong>Save Figure…</strong> writes PDF, SVG or PNG. In PDF and SVG the map is an image at the style’s <code>savefig.dpi</code>, with the axes, text and colour bar as vectors. This is what matplotlib does with <code>rasterized=True</code>.</li>
 <li><strong>Export Data…</strong> writes every channel at every grid point as CSV, summed over sites and per site: the k (or k₁, k₂) coordinate, then E − E<sub>F</sub> in eV.</li>
@@ -2336,6 +2379,16 @@ MAGMOM = 2*3.6 2*-3.6 4*0
 <h1 id="to-do"><a class="header" href="#to-do">To Do</a></h1>
 <p>Planned features, roughly in priority order. Contributions are welcome —
 open an issue before starting on one so work isn’t duplicated.</p>
+<h2 id="next-post-processing"><a class="header" href="#next-post-processing">Next: post-processing</a></h2>
+<p>In this order:</p>
+<ul>
+<li><input disabled="" type="checkbox"> <strong>Bands and DOS in one figure</strong> when both are available: one energy
+axis, matching colours for atom types and orbitals, spin in both panels.</li>
+<li><input disabled="" type="checkbox"> <strong>Band gap</strong> readout: band edges and their k-points, direct or indirect.</li>
+<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
+<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
+<li><input disabled="" type="checkbox"> Planar-averaged potential and work function of slabs, from <code>LOCPOT</code>.</li>
+</ul>
 <h2 id="building-and-editing-structures"><a class="header" href="#building-and-editing-structures">Building and editing structures</a></h2>
 <ul>
 <li><input disabled="" type="checkbox" checked=""> <strong>Build a structure from a space group</strong> and its unique atomic sites
@@ -2380,6 +2433,11 @@ coloured by molecule.</li>
 <ul>
 <li><input disabled="" type="checkbox" checked=""> <strong>Charge density</strong> from VASP CHGCAR: 2D slices, 3D isosurfaces,
 difference mode (Post-process → Charge Density).</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Density slices as publication figures</strong>: matplotlib styles, labelled
+contours at round values, planes through three atoms, logarithmic and fixed
+colour scales, and the same figure as a matplotlib script.</li>
+<li><input disabled="" type="checkbox" checked=""> VASP <code>LOCPOT</code> (local potential, eV) and <code>ELFCAR</code> (ELF) in the same
+window, in their own units and with their own spin channels.</li>
 <li><input disabled="" type="checkbox" checked=""> <strong>SPR-KKR density of states</strong> (<code>*.dos</code>): total, per atom type and
 per orbital, spin-resolved, with electron counts and spin moments to E_F
 (Post-process → Density of States).</li>
@@ -2409,8 +2467,6 @@ seaborn, SciencePlots science/nature, the user’s stylelib).</li>
 <li><input disabled="" type="checkbox" checked=""> One plot layer for all line plots (<code>rendering/plot.rs</code>), with
 <strong>Matplotlib Script</strong> export (the same figure as a matplotlib script + CSV).</li>
 <li><input disabled="" type="checkbox" checked=""> XRD pattern on the plot layer; the <code>plotters</code> crate is gone.</li>
-<li><input disabled="" type="checkbox"> The same styles for the Charge Density 2D slice plots (the plot
-layer’s heatmap and colour bar, as the spectral function uses).</li>
 <li><input disabled="" type="checkbox"> Ship matplotlib’s DejaVu Sans/Serif with CView so styles render with
 the same fonts on every system.</li>
 <li><input disabled="" type="checkbox" checked=""> DOS and fat bands of chosen atoms (near a defect, say) and of single
@@ -2420,7 +2476,6 @@ named from a line-mode KPOINTS or the lattice’s standard points, spin up
 and down, fat bands per atom type and orbital.</li>
 <li><input disabled="" type="checkbox" checked=""> Bands from <code>EIGENVAL</code>/<code>PROCAR</code> (runs without a vasprun.xml).</li>
 <li><input disabled="" type="checkbox" checked=""> Corner names for cells that are not in the standard setting.</li>
-<li><input disabled="" type="checkbox"> Bands and DOS side by side in one figure.</li>
 <li><input disabled="" type="checkbox" checked=""> <strong>Quantum Espresso DOS and PDOS</strong> (<code>dos.x</code> <code>*.dos</code>, <code>projwfc.x</code>
 <code>*.pdos_tot</code> / <code>*.pdos_atm#…</code>, <code>E_F</code> and <code>nelec</code> from XML / <code>nscf.out</code>,
 single orbitals mapped from QE <code>ylmr2</code> order, SOC <code>j</code>-shells summed per l;
@@ -2434,8 +2489,6 @@ QE 7.5).</li>
 in the existing Charge Density window (2D slices, 3D isosurfaces,
 difference mode, enclosed charge; checked on QE 7.5 <code>pp.x</code> total and spin
 density for B2 FeCo).</li>
-<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
-<li><input disabled="" type="checkbox"> Phonon mode animation.</li>
 </ul>
 <h2 id="file-formats"><a class="header" href="#file-formats">File formats</a></h2>
 <ul>

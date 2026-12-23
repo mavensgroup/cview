@@ -56,7 +56,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c6f1a049.js";
+            window.path_to_searchindex_js = "../searchindex-ed6a256d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-86b7d578.js"></script>
@@ -246,7 +246,7 @@ reciprocal
 </ul>
 <h2 id="the-plot"><a class="header" href="#the-plot">The plot</a></h2>
 <ul>
-<li><strong>Path.</strong> Energies are plotted against the distance along the k-path (Å⁻¹, with the 2π included). The path’s corner points are ticks along the x axis, each with a line down the axes. Where the path jumps from one point to another (for example <code>X|R</code>), the bands are broken and no distance is added.</li>
+<li><strong>Path.</strong> Energies are plotted against the distance along the k-path (Å⁻¹, with the 2π included). The path’s corner points are ticks along the x axis, each with a thin line down the axes. Where the path jumps from one point to another (for example <code>X|R</code>), the bands are broken and no distance is added.</li>
 <li><strong>Point names.</strong>
 <ul>
 <li>A line-mode <code>KPOINTS</code> beside the file names the points: <code>0.5 0.0 0.0 ! X</code>, or the name as a fourth column without the <code>!</code>.</li>
@@ -254,7 +254,7 @@ reciprocal
 <li>A corner that is none of these points is left unnamed, and the System Log says why.</li>
 </ul>
 </li>
-<li><strong>Spins.</strong> A spin-polarized run opens with <strong>Side by side</strong>: two panels, spin up and spin down, sharing the energy axis (matplotlib’s <code>plt.subplots(1, 2, sharey=True)</code>; the figure keeps the style’s size). <strong>Overlaid</strong> draws both in one panel, spin up solid and spin down dashed. <strong>Spin up</strong> and <strong>Spin down</strong> draw one channel. With fat bands, the legend is on the spin-up panel.</li>
+<li><strong>Spins.</strong> A spin-polarized run opens with <strong>Side by side</strong>: two panels, spin up and spin down, sharing the energy axis (matplotlib’s <code>plt.subplots(1, 2, sharey=True)</code>; the figure keeps the style’s size). <strong>Overlaid</strong> draws both in one panel, spin up solid and spin down dashed. <strong>Spin up</strong> and <strong>Spin down</strong> draw one channel. The legend, if there is one, is above the plot.</li>
 <li><strong>E<sub>F</sub>.</strong> A non-self-consistent band run (<code>ICHARG = 11</code>) works E<sub>F</sub> out again from the k-points of its path, which is wrong for a metal (by 0.15 eV for bcc Fe). So CView looks for the self-consistent run it started from, and measures energies from that run’s E<sub>F</sub>:
 <ul>
 <li>It looks at the <code>*vasprun*.xml</code> files in the band run’s folder, the folder above, and that folder’s other subfolders, or at the <code>EIGENVAL</code> of a folder without one.</li>
@@ -267,18 +267,17 @@ reciprocal
 </ul>
 <h2 id="fat-bands"><a class="header" href="#fat-bands">Fat bands</a></h2>
 <p><strong>Load Fat Bands</strong> reads the orbital projections, which needs a run with <code>LORBIT</code> set. These projections are most of a <code>vasprun.xml</code> (about 500 MB for 47 atoms, 234 bands and 280 k-points). CView streams them on a worker and adds them up per atom type and orbital as it reads, so this takes a few seconds and very little memory.</p>
-<p>One switch then appears per atom type and orbital the run has weight in (Ti s, Ti p, Ti d, S s, S p, …), each with its colour. A switched-on choice is drawn as dots on the bands:</p>
+<p>One switch then appears per atom type and orbital the run has weight in (Ti s, Ti p, Ti d, S s, S p, …), drawn, when switched on, as ribbons along the bands:</p>
 <ul>
-<li><strong>Weight.</strong> A dot’s weight is the band’s projection on that orbital, summed over all atoms of the type. It is below 1, since projections inside the atomic spheres miss the charge between them.</li>
-<li><strong>Size.</strong> A dot’s area is its weight × <strong>Dot size</strong>: matplotlib’s <code>s</code>, in pt², for a weight of 1. Weights below 0.01 are left out.</li>
-<li><strong>Colours.</strong> In fat-band mode the band lines take the text colour. Each choice keeps the same colour whichever others are switched on.</li>
+<li><strong>Width.</strong> A ribbon is as wide as the band’s weight on that orbital, summed over all atoms of the type: <strong>Ribbon width</strong> (pt) where the weight is 1. The weight is below 1, since projections inside the atomic spheres miss the charge between them. Ribbons under 0.3 pt are left out.</li>
+<li><strong>Overlap.</strong> Narrow ribbons lie on wide ones, so a band with two characters shows both.</li>
+<li><strong>Colours.</strong> The band lines are thin and in the text colour. A choice takes the first colour of the style that no other has, and keeps it whichever others are switched on.</li>
 </ul>
 <p><strong>Single orbitals</strong> offers each orbital (p<sub>y</sub>, d<sub>xy</sub>, d<sub>z²</sub>, …) instead of s, p, d, f. It needs <code>LORBIT = 11</code>.</p>
 <p><strong>Atoms.</strong> Type atom numbers (<code>3, 5-8</code>, from 1 in the POSCAR’s order) and press Enter, or use <strong>From Selection</strong> to take the atoms selected in the main view. CView reads the projections again and offers the orbitals of those atoms, summed, beside the atom types’.</p>
 <p>CView adds a note in the System Log when a band’s weight is far above 1. A normalised state cannot have that: it is probably a <em>ghost state</em> of the POTCAR. Such a band is flat and can lie in the gap, so check it before quoting a gap.</p>
 <h3 id="spin-direction-spinorbit-runs"><a class="header" href="#spin-direction-spinorbit-runs">Spin direction (spin–orbit runs)</a></h3>
-<p>In a non-collinear run the menu beside <strong>Load Fat Bands</strong> offers <strong>Spin along x, y, z</strong>. Every band then gets dots coloured by its spin projection on that axis, summed over all atoms: red for positive, blue for negative, with a colour bar. The axes are relative to the run’s <code>SAXIS</code>. The scale is symmetric and never goes beyond ±1. The values are projections inside the atomic spheres, so a fully polarised band shows somewhat less than 1.</p>
-<p>As in matplotlib, the dots are drawn under the lines. With a style that has thick lines, small weights can hide under them; a thinner <code>lines.linewidth</code> in your style helps.</p>
+<p>In a non-collinear run the menu beside <strong>Load Fat Bands</strong> offers <strong>Spin along x, y, z</strong>. Every band then gets a ribbon, half of <strong>Ribbon width</strong> wide, coloured by its spin projection on that axis, summed over all atoms: red for positive, blue for negative, with a colour bar. The axes are relative to the run’s <code>SAXIS</code>. The scale is symmetric and never goes beyond ±1. The values are projections inside the atomic spheres, so a fully polarised band shows somewhat less than 1.</p>
 <h2 id="style-and-saving"><a class="header" href="#style-and-saving">Style and saving</a></h2>
 <p>The plot follows the same <a href="dos.html#plot-style">matplotlib style</a> as the DOS window, chosen with <strong>Style</strong> in the toolbar or in Preferences. The figure size is the style’s <code>figure.figsize</code>.</p>
 <ul>
@@ -292,7 +291,7 @@ reciprocal
 <p><strong>Matplotlib Script…</strong> writes a Python script with its data beside it:</p>
 <ul>
 <li><code>name.csv</code>: the plotted bands, with NaN rows where the path jumps</li>
-<li><code>name.scatter.csv</code>: the fat-band dots, when shown</li>
+<li><code>name.ribbon.csv</code>: the ribbons of fat bands, when shown</li>
 </ul>
 <p>Running it draws the same figure with matplotlib itself: the same style, no figure size of its own, the same ticks, limits and legend place.</p>
 </li>
