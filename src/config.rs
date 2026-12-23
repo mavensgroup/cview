@@ -98,6 +98,8 @@ pub enum AntialiasLevel {
 /// All values are user-tunable via the Preferences → Export / Plot tab.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ExportPlotSettings {
+    // LEGACY: the fonts and line width of density slices before they took
+    // the plot style's. Read so old files keep loading; not shown.
     /// Axis label font size in pt (e.g. "a (Å)")
     #[serde(default = "d_font_axis")]
     pub font_size_axis_label: f64,
@@ -113,7 +115,8 @@ pub struct ExportPlotSettings {
     /// Isoline line width for export
     #[serde(default = "d_isoline_width")]
     pub isoline_line_width: f64,
-    /// Default colormap index: 0=Viridis, 1=Plasma, 2=BlueWhiteRed, 3=Grayscale
+    /// Colour map a density slice starts with: 0 = automatic (the plot style's),
+    /// 1 = plasma, 2 = bwr, 3 = gray
     #[serde(default = "d_colormap_idx")]
     pub default_colormap: usize,
 }

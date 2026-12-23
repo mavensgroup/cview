@@ -10,8 +10,6 @@ In this order:
 - [ ] **Bands and DOS in one figure** when both are available: one energy
   axis, matching colours for atom types and orbitals, spin in both panels.
 - [ ] **Band gap** readout: band edges and their k-points, direct or indirect.
-- [ ] The matplotlib styles for the Charge Density 2D slice plots (the plot
-  layer's heatmap and colour bar, as the spectral function uses).
 - [ ] Fermi surfaces from BXSF files.
 - [ ] Phonon mode animation.
 - [ ] Planar-averaged potential and work function of slabs, from `LOCPOT`.
@@ -60,6 +58,9 @@ In this order:
 
 - [x] **Charge density** from VASP CHGCAR: 2D slices, 3D isosurfaces,
   difference mode (Post-process → Charge Density).
+- [x] **Density slices as publication figures**: matplotlib styles, labelled
+  contours at round values, planes through three atoms, logarithmic and fixed
+  colour scales, and the same figure as a matplotlib script.
 - [x] VASP `LOCPOT` (local potential, eV) and `ELFCAR` (ELF) in the same
   window, in their own units and with their own spin channels.
 - [x] **SPR-KKR density of states** (`*.dos`): total, per atom type and

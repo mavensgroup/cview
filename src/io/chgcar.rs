@@ -139,7 +139,7 @@ impl ChgcarData {
         ix + self.grid[0] * (iy + self.grid[1] * iz)
     }
 
-    /// Volume of the unit cell in ų
+    /// Volume of the unit cell in Å³
     pub fn cell_volume(&self) -> f64 {
         let a = self.lattice[0];
         let b = self.lattice[1];
@@ -157,13 +157,13 @@ impl ChgcarData {
         if self.quantity == Quantity::Density && vol.abs() > 1e-30 { vol } else { 1.0 }
     }
 
-    /// Return density values normalized to e/ų for the total channel.
+    /// Return density values normalized to e/Å³ for the total channel.
     pub fn normalized_total(&self) -> Vec<f64> {
         let scale = self.value_scale();
         self.charge_total.iter().map(|&v| v / scale).collect()
     }
 
-    /// Return density values normalized to e/ų for the magnetization channel.
+    /// Return density values normalized to e/Å³ for the magnetization channel.
     pub fn normalized_mag(&self) -> Option<Vec<f64>> {
         let scale = self.value_scale();
         self.charge_mag.as_ref().map(|m| m.iter().map(|&v| v / scale).collect())

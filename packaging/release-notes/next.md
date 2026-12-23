@@ -1,5 +1,21 @@
 ### New
 
+- **Density slices are publication figures.** The 2D page of the Charge
+  Density window is drawn anew, in your matplotlib style, and shows exactly
+  what it saves (PDF, SVG, PNG):
+  - planes through any **three atoms**, besides faces and (h k l) planes, and
+    views larger than one cell;
+  - contours at round values, with the values on the lines if you like,
+    negative ones dashed;
+  - a colour scale that stays the same as the plane moves and is not used up
+    by the nuclei, logarithmic if you like, or with ends you type;
+  - cubic interpolation between grid points; position and value under the
+    pointer;
+  - **Matplotlib Script**, which draws the same figure with matplotlib.
+
+  The font sizes and line width for slices in Preferences are gone: the plot
+  style sets them.
+
 - **Local potential and ELF:** the Charge Density window reads VASP `LOCPOT`
   (in eV) and `ELFCAR`, with spin up, spin down, their average and
   difference. Before, both were divided by the cell volume and their second
@@ -23,13 +39,8 @@
   the chosen position, and was stretched by one grid step against its atoms
   and axes.
 - **Charge density slices are drawn to scale:** they were stretched to fill
-  the window, and oblique cells (hexagonal, for example) were drawn as
-  rectangles, so round atoms looked like ellipses. Miller planes are now
-  turned so that a lattice vector lies level.
-- **Exported charge density slices are ready to use:** they were a 22-inch
-  page with tiny labels and wide empty bands. Now the size comes from the plot
-  style, the page is cut to the slice, axes have round numbers, and the colour
-  bar names the quantity and its unit.
+  the window, and oblique cells were drawn as rectangles, so round atoms
+  looked like ellipses.
 - **Non-collinear `CHGCAR`:** the magnetization shown was m_x; it is now the
   component along the spin axis.
 - **Void analysis:** the largest sphere could be too small by several
@@ -42,4 +53,3 @@
   50 Å along one axis (slabs) no longer lose their high-angle peaks.
 - **DOSCAR:** integrals (electrons per type, moments) use the exact energy grid
   instead of energies rounded to 0.001 eV; they change by up to about 0.3 %.
-- **Charge density slices:** no stray black lines between the atoms.

@@ -546,7 +546,7 @@ fn build_polyhedra_tab(state: Rc<RefCell<AppState>>, da: gtk::DrawingArea) -> gt
     }
     body.append(&captioned("Mute element colors", &sc_desat));
 
-    let dd_cmap = gtk::DropDown::from_strings(&["Viridis", "Plasma", "Blue–White–Red", "Grayscale"]);
+    let dd_cmap = gtk::DropDown::from_strings(&["Automatic", "Plasma", "Blue–White–Red", "Grayscale"]);
     dd_cmap.set_selected(match current.colormap {
         Colormap::Viridis => 0,
         Colormap::Plasma => 1,
@@ -673,14 +673,13 @@ fn build_export_plot_tab(state: Rc<RefCell<AppState>>) -> gtk::Box {
     vbox.append(&plot_style_section(state.clone()));
     vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-    let heading = gtk::Label::new(Some("Charge Density Export Defaults"));
+    let heading = gtk::Label::new(Some("Charge Density Slices"));
     heading.add_css_class("title-4");
     heading.set_halign(gtk::Align::Start);
     vbox.append(&heading);
 
     let note = gtk::Label::new(Some(
-        "Font sizes and line widths for PNG / PDF export.\n\
-         Changes take effect on the next export.",
+        "Fonts, sizes and figure size are the plot style's, above.",
     ));
     note.set_halign(gtk::Align::Start);
     note.add_css_class("dim-label");
@@ -689,96 +688,12 @@ fn build_export_plot_tab(state: Rc<RefCell<AppState>>) -> gtk::Box {
 
     vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-    // --- Axis Label Font Size ---
-    let row1 = labeled_spin(
-        "Axis Label Font Size (pt):",
-        8.0,
-        72.0,
-        1.0,
-        state.borrow().config.export_plot.font_size_axis_label,
-    );
-    let s1 = state.clone();
-    row1.1.connect_value_changed(move |sp| {
-        let mut st = s1.borrow_mut();
-        st.config.export_plot.font_size_axis_label = sp.value();
-        st.save_config();
-    });
-    vbox.append(&row1.0);
-
-    // --- Tick Label Font Size ---
-    let row2 = labeled_spin(
-        "Tick Label Font Size (pt):",
-        6.0,
-        60.0,
-        1.0,
-        state.borrow().config.export_plot.font_size_tick_label,
-    );
-    let s2 = state.clone();
-    row2.1.connect_value_changed(move |sp| {
-        let mut st = s2.borrow_mut();
-        st.config.export_plot.font_size_tick_label = sp.value();
-        st.save_config();
-    });
-    vbox.append(&row2.0);
-
-    // --- Annotation Font Size ---
-    let row3 = labeled_spin(
-        "Plane Annotation Font Size (pt):",
-        8.0,
-        60.0,
-        1.0,
-        state.borrow().config.export_plot.font_size_annotation,
-    );
-    let s3 = state.clone();
-    row3.1.connect_value_changed(move |sp| {
-        let mut st = s3.borrow_mut();
-        st.config.export_plot.font_size_annotation = sp.value();
-        st.save_config();
-    });
-    vbox.append(&row3.0);
-
-    // --- Colorbar Font Size ---
-    let row4 = labeled_spin(
-        "Colorbar Label Font Size (pt):",
-        6.0,
-        60.0,
-        1.0,
-        state.borrow().config.export_plot.font_size_colorbar,
-    );
-    let s4 = state.clone();
-    row4.1.connect_value_changed(move |sp| {
-        let mut st = s4.borrow_mut();
-        st.config.export_plot.font_size_colorbar = sp.value();
-        st.save_config();
-    });
-    vbox.append(&row4.0);
-
-    vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-
-    // --- Isoline Line Width ---
-    let lbl5 = gtk::Label::new(Some("Isoline Line Width (export):"));
-    lbl5.set_halign(gtk::Align::Start);
-    vbox.append(&lbl5);
-    let scale_iso = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.5, 4.0, 0.1);
-    scale_iso.set_value(state.borrow().config.export_plot.isoline_line_width);
-    scale_iso.set_draw_value(true);
-    scale_iso.set_value_pos(gtk::PositionType::Right);
-    let s5 = state.clone();
-    scale_iso.connect_value_changed(move |sc| {
-        let mut st = s5.borrow_mut();
-        st.config.export_plot.isoline_line_width = sc.value();
-        st.save_config();
-    });
-    vbox.append(&scale_iso);
-
-    vbox.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-
     // --- Default Colormap ---
-    let lbl6 = gtk::Label::new(Some("Default Colormap:"));
+    let lbl6 = gtk::Label::new(Some("Colour map of density slices at first:"));
     lbl6.set_halign(gtk::Align::Start);
     vbox.append(&lbl6);
     let cmap_dropdown =
-        gtk::DropDown::from_strings(&["Viridis", "Plasma", "Blue–White–Red", "Grayscale"]);
+        gtk::DropDown::from_strings(&["Automatic", "Plasma", "Blue–White–Red for data with two signs", "Grayscale"]);
     cmap_dropdown.set_selected(state.borrow().config.export_plot.default_colormap as u32);
     let s6 = state.clone();
     cmap_dropdown.connect_selected_notify(move |d| {
@@ -791,27 +706,3 @@ fn build_export_plot_tab(state: Rc<RefCell<AppState>>) -> gtk::Box {
     vbox
 }
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
-/// Create a horizontal row with a label and a SpinButton.
-/// Returns (container Box, SpinButton) so caller can connect signals.
-fn labeled_spin(
-    label: &str,
-    min: f64,
-    max: f64,
-    step: f64,
-    value: f64,
-) -> (gtk::Box, gtk::SpinButton) {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let lbl = gtk::Label::new(Some(label));
-    lbl.set_halign(gtk::Align::Start);
-    lbl.set_hexpand(true);
-    row.append(&lbl);
-    let spin = gtk::SpinButton::with_range(min, max, step);
-    spin.set_value(value);
-    spin.set_width_chars(5);
-    row.append(&spin);
-    (row, spin)
-}

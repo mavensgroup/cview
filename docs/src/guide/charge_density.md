@@ -6,22 +6,44 @@ The window has two pages, chosen at the top: **Slice (2D)** and **3D Isosurface*
 
 ## Core Features
 
-### 2D Slice Extraction
-The Slice page uses a high-precision 2D slice extraction technique coupled with a **marching squares** algorithm for isoline generation.
+### 2D Slices
+The Slice page cuts a plane through the data and draws it as a figure ready for a paper: a smooth colour map, contour lines at round values, the atoms and the outline of the cell. What the page shows is what **Save Figure** writes.
 
-Slices can be defined in two ways:
-1.  **Crystallographic Planes**: Fast slicing perpendicular to the primary lattice vectors (XY, XZ, YZ planes) at a specific fractional coordinate. Between two grid planes the values are interpolated. The face is drawn at the cell's own angle: the horizontal axis runs along the first lattice vector and the vertical one is perpendicular to it.
-2.  **Miller Planes**: General slicing along any $(hkl)$ index. The internal engine interpolates the 3D grid data onto the specified arbitrary plane. Atoms within the tolerance of the plane are drawn on it; one on a face, edge or corner of the cell appears at each of its images there. The horizontal axis runs along the plane's shortest lattice vector, so $(001)$ looks the same as the XY plane.
+**Plane** chooses the cut:
 
-Both kinds are drawn to scale: one Å is as long down as across, in the window and in exported figures.
+| Plane | What it cuts |
+| :--- | :--- |
+| **XY / XZ / YZ face** | Parallel to a face of the cell; the slider sets the fractional coordinate along the third axis |
+| **(h k l) plane** | Any lattice plane; the slider moves it across the cell |
+| **Through three atoms** | The plane of a bond angle. Type three atom numbers (from 1, in the file's order; **Names → Element and number** shows them). The line from the first to the second lies level, and each atom is taken at its periodic image nearest to the first |
 
+* **Show** gives one cell, or a rectangle 1, 2 or 3 times as large filled with the periodic images.
+* The figure is to scale: one Å is as long down as across, and an oblique cell has its own angle. The horizontal axis runs along the direction it names, such as `a` or `[1 −1 0]`; `⊥` is the direction across it in the plane.
+* Between the file's grid points the values are interpolated with cubics (Catmull–Rom), which keep the file's value at every grid point. Nothing is smoothed.
+* The line under the plot shows the position under the pointer, in the plane and in fractional coordinates, and the value there.
 
+**Colours**
+
+* **Range**, when empty, is set from the whole cell, not from the slice. Colours therefore keep their meaning while you move the plane. It leaves out the extremes at the nuclei, which would otherwise take up the whole scale. The colour bar ends in a point where values lie beyond it. Type either end to fix it, for example to compare two compounds.
+* **Scale** can be logarithmic, which shows bonding and interstitial regions together with the atoms.
+* **Map** is the plot style's own by default. Data with two signs (magnetization, differences, orbitals) get red–white–blue with white at zero and equal ends.
+* Switch **Colour map** off for contour lines alone.
+
+**Contours**
+
+* The slider sets about how many; they are placed at round values, spaced evenly or as 1, 2, 5, 10 … Type **Levels** to choose them yourself.
+* Of data with two signs, negative contours are dashed, and the zero line is left out.
+* **Lines → Auto** draws each contour in black or white, whichever shows on the colour below it. **Write values on the lines** labels them where there is room.
+
+**Atoms** within the distance given are shown: filled in the plane (to 0.05 Å), open circles off it.
+
+**Where it cuts** adds a small picture of the cell and the plane beside the figure (drag it to turn it). It is not part of the saved figure.
 
 ### Density Channels
 For spin-polarized calculations, CView supports extracting specific electronic components:
 * **Total Density**: Standard $\\rho_{up} + \\rho_{down}$.
 * **Spin-Up / Spin-Down**: Isolated individual spin channels.
-* **Magnetization**: The difference $\\rho_{up} - \\rho_{down}$. This channel automatically applies a diverging colormap to clearly delineate positive and negative magnetic moments.
+* **Magnetization**: The difference $\\rho_{up} - \\rho_{down}$. It is drawn with white at zero.
 
 The `CHGCAR` of a non-collinear run holds the magnetization as a vector. CView shows its component along the spin axis ($m_z$ in the frame of `SAXIS`), and takes spin-up and spin-down along that axis too.
 
@@ -51,15 +73,13 @@ A powerful feature of the module is the **Difference Mode**. You can load any tw
 
 The software calculates $\\Delta\\rho(r) = \\rho_A(r) - \\rho_B(r)$ on the fly, allowing you to visually identify regions of electron accumulation and depletion.
 
->[!TIP]
->CView utilizes Cairo for high-fidelity 2D rendering. When a slice is drawn, atoms near the slice plane are geometrically projected onto the 2D canvas, using standard CPK colors for easy chemical identification.
-
 ### Exporting
-Slices can be instantly exported as high-resolution `png` or `pdf` images directly from the visualization tab, complete with isolines, heatmaps, and atomic projections. The figure has the size of your plot style (**Preferences → Export / Plot**, as the DOS and band plots do), cut down to the shape of the slice, so the font sizes set there are true points when the figure goes into a paper at its own size. `png` files have at least 300 dpi. The colour bar names the quantity and its unit.
+Under **Figure**:
 
-The **Export Data (NumPy .npy)** action also saves the raw 2D slice as a float64 NumPy array with a JSON sidecar containing the quantity, its unit, the axis extents and labels. Its first and last rows and columns lie on the edges of the slice, so for an XY, XZ or YZ slice the last ones repeat the first (the periodic image).
-
-**Export Configuration**: Settings (font sizes, colorbar tick labels, line thickness) are read **live** from the Preferences dialog at the moment you click export — not when the window opens. This ensures your exports always match your current preferences.
+* **Style**: a matplotlib style, shared with the [DOS](dos.md#plot-style) and band plots. It sets the fonts, their sizes and the largest size of the figure; the page is cut to the slice's shape, so there are no empty bands. With *science, nature*, for example, a slice fits a single column.
+* **Save Figure…** writes PDF, SVG or PNG. Text, contours and atoms are vectors in PDF and SVG; the colour map, and PNG files, have at least 300 dpi.
+* **Matplotlib Script…** writes a Python script and its data that draw the same figure with matplotlib: same size, limits, levels, label positions and colours. Edit it for anything CView has no control for.
+* **Export Data (NumPy .npy)…** writes the slice's values as a float64 array on a square grid (row 0 is the top of the picture), and a `.json` with the quantity, its unit, the ranges in Å, and the origin and directions of the plane in the crystal.
 
 ---
 
@@ -148,32 +168,3 @@ For example, to label the vacancy, the two Ce³⁺ of a polaron pair and one O l
 ```
 
 **Export Mesh** writes the surfaces as OBJ (with colours) or PLY for Blender or ParaView.
-
-## Advanced Features
-
-### Picture-in-Picture 3D Preview
-
-When viewing a 2D slice, CView displays a **3D miniature** of the full crystal structure in the corner of the canvas. This preview shows:
-
-- The complete unit cell with atoms rendered
-- The orientation of the current slice plane highlighted
-- Real-time updates as you change the slice position or Miller indices
-
-**Purpose**: Helps maintain spatial context when inspecting arbitrary $(hkl)$ planes — you always know where the slice is cutting through the structure.
-
-**Location**: Top-right corner of the charge density window (semi-transparent overlay).
-
-### HKL Plane Polygon Clipping
-
-For **Miller plane slices** (non-orthogonal cuts), CView computes the exact intersection polygon:
-
-**Example**: In a cubic cell, the $(111)$ plane intersects three edges → **triangular slice region**
-
-**Implementation**:
-- Computes plane-cell boundary intersections geometrically
-- Clips the heatmap and isolines to the polygon boundary
-- Renders the polygon outline for clarity
-
-This ensures the 2D visualization accurately reflects the crystallographic geometry, not just a rectangular crop.
-
-**Visual cue**: The slice boundary polygon is drawn in a contrasting color (e.g., white on dark background).

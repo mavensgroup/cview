@@ -34,13 +34,14 @@ use utils::console;
 pub fn run() {
     utils::crash::install();
     utils::file_chooser::init_launch_dir();
-    // A debugging snapshot run (CVIEW_PLAYER_SNAPSHOT, CVIEW_CD_FIGURE, CVIEW_BANDS_SNAPSHOT, CVIEW_BSF_SNAPSHOT,
+    // A debugging snapshot run (CVIEW_PLAYER_SNAPSHOT, CVIEW_CD_FIGURE, CVIEW_CD_SNAPSHOT, CVIEW_BANDS_SNAPSHOT, CVIEW_BSF_SNAPSHOT,
     // CVIEW_DOS_SNAPSHOT, CVIEW_ANALYSIS_SNAPSHOT) must be its own
     // instance: it quits when done, and must not hand its file to a running
     // CView.
     let mut flags = gtk4::gio::ApplicationFlags::HANDLES_OPEN;
     if std::env::var_os("CVIEW_PLAYER_SNAPSHOT").is_some()
         || std::env::var_os("CVIEW_CD_FIGURE").is_some()
+        || std::env::var_os("CVIEW_CD_SNAPSHOT").is_some()
         || std::env::var_os("CVIEW_BANDS_SNAPSHOT").is_some()
         || std::env::var_os("CVIEW_BSF_SNAPSHOT").is_some()
         || std::env::var_os("CVIEW_DOS_SNAPSHOT").is_some()

@@ -179,7 +179,7 @@ pub fn figure(b: &Bsf, v: &BsfView, source: &str) -> (Vec<Plot>, Vec<String>) {
             vlines: vlines.clone(),
             xticks: ticks.clone(),
             provenance: provenance.clone(),
-            heatmap: Some(Heatmap { x: x.clone(), y: y.clone(), z: Rc::new(z), norm, cmap: cmap.clone() }),
+            heatmap: Some(Heatmap { x: x.clone(), y: y.clone(), z: Rc::new(z), norm, cmap: cmap.clone(), ..Default::default() }),
             colorbar: (i == 0).then(|| {
                 let q = if matches!(v.show, Show::SpinsSideBySide) { quantity(&Channel::Total) } else { quantity(c) };
                 format!("{q} (arb. units)")

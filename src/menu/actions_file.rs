@@ -31,7 +31,8 @@ pub struct OpenContext {
 pub fn open_path(ctx: &OpenContext, path_str: &str) {
     let Some(st_rc) = ctx.state.upgrade() else { return };
     crate::utils::file_chooser::remember_file(std::path::Path::new(path_str));
-    if std::env::var_os("CVIEW_CD_FIGURE").is_some() || io::volumetric::is_volumetric_file(path_str) {
+    let scripted = ["CVIEW_CD_FIGURE", "CVIEW_CD_SNAPSHOT"].iter().any(|v| std::env::var_os(v).is_some());
+    if scripted || io::volumetric::is_volumetric_file(path_str) {
         // Volumetric file (XSF 3D datagrid, Gaussian Cube, QE pp.x filplot) or
         // scripted charge-density figure: open in the Charge Density window.
         if let Some(win) = ctx.window.upgrade() {

@@ -14,6 +14,7 @@ pub mod polyhedra;
 pub mod polyhedra_lighting;
 pub mod primitives;
 pub mod scene;
+pub mod slice_plot;
 pub mod sprite_cache;
 pub mod xrd_plot;
 

@@ -1,29 +1,37 @@
 // src/ui/analysis/charge_density_tab.rs
-// 2D charge density visualization tab
-// Self-contained: heatmap + isolines + atom overlay rendered via Cairo
-// All rendering consolidated here — no separate rendering_charge_density module
+//
+// The Charge Density window's page for 2D slices, and the controls it shares
+// with the 3D page (files, channel, difference). The figure is a
+// `rendering::slice_plot` in the user's matplotlib style: the canvas shows it
+// as Save Figure writes it, scaled to fit. Every control applies at once:
+// the hidden Update button reads them all.
 
 use crate::io::chgcar::{self, ChgcarData, Quantity};
 use crate::io::volumetric;
 use crate::model::elements::{ColorScheme, get_element_color};
-use crate::physics::analysis::charge_density::{
-    auto_thresholds, extract_isolines, extract_slice, extract_slice_hkl, project_atoms_fractional,
-    project_atoms_hkl, DensityChannel, DensitySlice, Isoline, ProjectedAtom, SlicePlane,
-    ThresholdMode,
-};
+use crate::physics::analysis::charge_density::{get_channel_data, DensityChannel, SlicePlane};
+use crate::physics::analysis::slice::{Field, Plane};
+use crate::rendering::mpl_style::Style;
+use crate::rendering::plot;
+use crate::rendering::slice_plot::{self, Area, AtomNames, LineColor, Scale as ValueScale, Slice, SliceView, Subject};
+use crate::ui::dos_window::{canvas_message, load_style, style_items};
+use crate::utils::console;
 
 use gtk4::prelude::*;
 use gtk4::{
-    glib, Align, Box, Button, CheckButton, ComboBoxText, DrawingArea, FileChooserAction,
+    Align, Box, Button, CheckButton, DrawingArea, FileChooserAction,
     FileChooserNative, FileFilter, Frame, Label, Orientation, ResponseType, Scale, Separator,
     SpinButton,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // State — public so window.rs / menu actions can inject loaded data
 // ---------------------------------------------------------------------------
+
+/// Which values a `Field` was made from.
+type FieldKey = (usize, usize, usize, bool, DensityChannel, bool);
 
 pub struct ChargeDensityState {
     pub chgcar_a: Option<ChgcarData>,
@@ -32,21 +40,15 @@ pub struct ChargeDensityState {
     /// Where the primary CHGCAR was read from (to find the OUTCAR beside it).
     pub path_a: Option<std::path::PathBuf>,
     pub channel: DensityChannel,
-    pub plane: SlicePlane,
-    pub slice_pos: f64,
-    pub use_hkl: bool,
-    pub hkl: [i32; 3],
-    pub hkl_offset: f64,
-    pub n_iso_levels: usize,
-    pub custom_thresholds: Vec<f64>,
-    pub colormap: ColormapChoice,
-    pub threshold_mode: ThresholdMode,
     pub normalize: bool,
-    pub show_atoms: bool,
-    pub atom_tolerance: f64,
-    pub cached_slice: Option<DensitySlice>,
-    pub cached_isolines: Vec<Isoline>,
-    pub cached_atoms: Vec<ProjectedAtom>,
+    pub view: SliceView,
+    /// The slice shown, or why there is none.
+    slice: Option<Result<Slice, String>>,
+    /// The values being cut, kept while only the view changes.
+    field: Option<(FieldKey, Rc<Field>)>,
+    pub scheme: ColorScheme,
+    style: Style,
+    style_spec: String,
     // 3D crystal preview
     pub show_3d_atoms: bool,
     pub show_3d_cell: bool,
@@ -62,21 +64,13 @@ impl Default for ChargeDensityState {
             difference_mode: false,
             path_a: None,
             channel: DensityChannel::Total,
-            plane: SlicePlane::XY,
-            slice_pos: 0.5,
-            use_hkl: false,
-            hkl: [0, 0, 1],
-            hkl_offset: 0.5,
-            n_iso_levels: 8,
-            custom_thresholds: Vec::new(),
-            colormap: ColormapChoice::Viridis,
-            threshold_mode: ThresholdMode::Linear,
             normalize: true,
-            show_atoms: true,
-            atom_tolerance: 0.05,
-            cached_slice: None,
-            cached_isolines: Vec::new(),
-            cached_atoms: Vec::new(),
+            view: SliceView::default(),
+            slice: None,
+            field: None,
+            scheme: ColorScheme::default(),
+            style: Style::default(),
+            style_spec: String::new(),
             show_3d_atoms: false,
             show_3d_cell: false,
             rot_3d_x: 0.45, // ~25° tilt for good initial view
@@ -86,66 +80,52 @@ impl Default for ChargeDensityState {
 }
 
 impl ChargeDensityState {
+    /// Cut the slice again from the current data and view.
     pub fn recompute(&mut self) {
-        self.cached_slice = None;
-        self.cached_isolines.clear();
-        self.cached_atoms.clear();
+        self.slice = self.cut();
+    }
 
-        let chgcar = match self.active_chgcar() {
-            Some(c) => c,
-            None => return,
-        };
-
-        let slice = if self.use_hkl {
-            match extract_slice_hkl(
-                &chgcar,
-                self.channel,
-                self.hkl,
-                self.hkl_offset,
-                self.normalize,
-            ) {
-                Some(s) => s,
-                None => return,
-            }
-        } else {
-            match extract_slice(
-                &chgcar,
-                self.channel,
-                self.plane,
-                self.slice_pos,
-                self.normalize,
-            ) {
-                Some(s) => s,
-                None => return,
-            }
-        };
-
-        let thresholds = if self.custom_thresholds.is_empty() {
-            auto_thresholds(&slice, self.n_iso_levels, self.threshold_mode)
-        } else {
-            self.custom_thresholds.clone()
-        };
-
-        self.cached_isolines = extract_isolines(&slice, &thresholds);
-
-        // Project atoms
-        if self.show_atoms {
-            if self.use_hkl {
-                let lat = &chgcar.lattice;
-                let avg_len = (vec_len(&lat[0]) + vec_len(&lat[1]) + vec_len(&lat[2])) / 3.0;
-                let tol_ang = self.atom_tolerance * avg_len;
-                self.cached_atoms = project_atoms_hkl(&chgcar, self.hkl, self.hkl_offset, tol_ang);
-            } else {
-                self.cached_atoms = project_atoms_fractional(
-                    &chgcar,
-                    self.plane,
-                    self.slice_pos,
-                    self.atom_tolerance,
-                );
-            }
+    fn cut(&mut self) -> Option<Result<Slice, String>> {
+        let a = self.chgcar_a.as_ref()?;
+        let place = |v: Option<&Vec<f64>>| v.map_or(0, |v| v.as_ptr() as usize);
+        let b = self.chgcar_b.as_ref().filter(|_| self.difference_mode);
+        if self.difference_mode && b.is_none() {
+            return Some(Err("Load the secondary file to show the difference A \u{2212} B.".into()));
         }
+        let key: FieldKey =
+            (place(Some(&a.charge_total)), place(a.charge_mag.as_ref()), place(b.map(|b| &b.charge_total)), self.difference_mode, self.channel, self.normalize);
+        let field = match &self.field {
+            Some((k, f)) if *k == key => f.clone(),
+            _ => {
+                let difference = match b.map(|b| chgcar::compute_difference(a, b)).transpose() {
+                    Ok(d) => d,
+                    Err(e) => return Some(Err(format!("No difference: {e}."))),
+                };
+                let source = difference.as_ref().unwrap_or(a);
+                let made = get_channel_data(source, self.channel, self.normalize)
+                    .ok_or("these data have no spin channels")
+                    .and_then(|v| Field::new(v.into_owned(), source.grid, &source.lattice).ok_or("the cell is singular, or the file holds no numbers"));
+                match made {
+                    Ok(f) => Rc::new(f),
+                    Err(e) => return Some(Err(e.into())),
+                }
+            }
+        };
+        self.field = Some((key, field.clone()));
+        let about = Subject {
+            quantity: a.quantity,
+            channel: self.channel,
+            normalized: self.normalize,
+            difference: self.difference_mode,
+            spin_polarized: a.spin_polarized,
+            source: self.path_a.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+        };
+        let scheme = self.scheme;
+        Some(slice_plot::build(&field, &a.atoms, &about, &self.view, &|e| get_element_color(e, scheme), &self.style.cmap))
+    }
 
-        self.cached_slice = Some(slice);
+    fn shown(&self) -> Option<&Slice> {
+        self.slice.as_ref()?.as_ref().ok()
     }
 
     pub fn active_chgcar(&self) -> Option<ChgcarData> {
@@ -159,648 +139,94 @@ impl ChargeDensityState {
     }
 }
 
-fn vec_len(v: &[f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
-// ---------------------------------------------------------------------------
-// Colormap
-// ---------------------------------------------------------------------------
-
-// Colormaps live in `rendering::colormap`, shared with the polyhedra property colouring.
-pub use crate::rendering::colormap::{colormap_rgb, Colormap as ColormapChoice};
-
-// ---------------------------------------------------------------------------
-// Cairo drawing — consolidated single renderer
-// Screen vs export modes: on-screen uses light text on dark bg;
-// export uses dark text on white bg with larger fonts for publication quality.
-// ---------------------------------------------------------------------------
-
-/// Rendering parameters that differ between screen (dark bg) and export (white bg)
-struct PlotStyle {
-    font_axis_label: f64,
-    font_tick_label: f64,
-    font_colorbar: f64,
-    font_atom_label: f64,
-    isoline_width: f64,
-    border_width: f64,
-    tick_length: f64,
-    /// Text/line color for axes, ticks, borders
-    fg_color: (f64, f64, f64),
-    /// Slightly lighter color for secondary text (tick values)
-    fg_secondary: (f64, f64, f64),
-}
-
-impl PlotStyle {
-    /// On-screen rendering: light text on dark background
-    fn screen() -> Self {
-        Self {
-            font_axis_label: 10.0,
-            font_tick_label: 8.0,
-            font_colorbar: 9.0,
-            font_atom_label: 9.0,
-            isoline_width: 1.2,
-            border_width: 1.0,
-            tick_length: 4.0,
-            fg_color: (0.85, 0.85, 0.85),
-            fg_secondary: (0.7, 0.7, 0.7),
-        }
-    }
-
-    /// Publication-quality export: dark text on white background,
-    /// with user-customisable font sizes from ExportPlotSettings.
-    fn export(cfg: &crate::config::ExportPlotSettings) -> Self {
-        Self {
-            font_axis_label: cfg.font_size_axis_label,
-            font_tick_label: cfg.font_size_tick_label,
-            font_colorbar: cfg.font_size_colorbar,
-            font_atom_label: 10.0,
-            isoline_width: cfg.isoline_line_width,
-            border_width: 1.5,
-            tick_length: 6.0,
-            fg_color: (0.1, 0.1, 0.1),
-            fg_secondary: (0.25, 0.25, 0.25),
-        }
-    }
-
-    /// Hardcoded export defaults (used when no config is available)
-    fn export_default() -> Self {
-        Self::export(&crate::config::ExportPlotSettings::default())
-    }
-}
-
-struct PlotLayout {
-    plot_x: f64,
-    plot_y: f64,
-    plot_w: f64,
-    plot_h: f64,
-    cb_x: f64,
-    cb_w: f64,
-    /// Width of the colour bar's numbers.
-    cb_numbers: f64,
-    /// Pixels per Å, the same both ways, and the Å at the plot's corner.
+/// How the figure lies on the canvas: pixels per pt and its corner.
+#[derive(Clone, Copy, Default)]
+struct Placed {
     scale: f64,
-    low: (f64, f64),
-    edges: [(f64, f64); 2],
-    /// Width and height not filled.
-    spare: (f64, f64),
+    corner: (f64, f64),
+    axes: plot::Frame,
 }
 
-impl PlotLayout {
-    /// `size` without the room that the slice's shape leaves empty.
-    fn page(size: (f64, f64), ps: &PlotStyle, slice: &DensitySlice) -> (f64, f64) {
-        let ly = Self::compute(size.0, size.1, ps, slice);
-        (size.0 - ly.spare.0, size.1 - ly.spare.1)
-    }
-
-    /// Where the point at fractions (x, y) of the slice's edges is drawn.
-    fn at(&self, x: f64, y: f64) -> (f64, f64) {
-        let [a, b] = self.edges;
-        (
-            self.plot_x + (x * a.0 + y * b.0 - self.low.0) * self.scale,
-            self.plot_y + (x * a.1 + y * b.1 - self.low.1) * self.scale,
-        )
-    }
-
-    /// The fractions of the slice's edges at a pixel of the plot area.
-    fn fractions(&self, px: f64, py: f64) -> (f64, f64) {
-        let [a, b] = self.edges;
-        let (u, v) = (px / self.scale + self.low.0, py / self.scale + self.low.1);
-        let det = a.0 * b.1 - a.1 * b.0;
-        ((u * b.1 - v * b.0) / det, (v * a.0 - u * a.1) / det)
-    }
-
-    fn compute(width: f64, height: f64, ps: &PlotStyle, slice: &DensitySlice) -> Self {
-        // Scale margins proportionally to font sizes for publication quality.
-        // Caps are generous so large (publication) fonts still get room and
-        // labels are never clipped at the canvas edge.
-        // Half a tick number reaches past the plot's corners.
-        let margin = ps.font_tick_label * 0.7;
-        let cb_w = ps.font_colorbar * 1.2;
-        // Bottom/left axis space is the exact stack of: tick marks + tick-number
-        // height + axis-label height + small gaps. Computing it (rather than a
-        // loose proportional clamp) keeps the axis label clear of the tick
-        // numbers without leaving a large empty band below it.
-        let axis_margin_bottom = ps.tick_length + ps.font_tick_label + ps.font_axis_label * 1.3 + 8.0;
-        // Left also needs room for the (up to ~4-char) y tick numbers.
-        let axis_margin_left =
-            ps.tick_length + ps.font_tick_label * 2.4 + ps.font_axis_label + 6.0;
-        let plot_x = margin + axis_margin_left;
-        let plot_y = margin;
-        let plot_h = (height - margin * 2.0 - axis_margin_bottom).max(10.0);
-        // The colour bar's numbers, as wide as they are, then its name.
-        let numbers = round_ticks(slice.data_min, slice.data_max, plot_h / (ps.font_colorbar * 2.0));
-        let longest = tick_texts(&numbers).iter().map(|t| t.chars().count()).max().unwrap_or(0);
-        let cb_numbers = longest as f64 * 0.62 * ps.font_colorbar;
-        let label_w = ps.tick_length * 0.6 + 3.0 + cb_numbers + ps.font_axis_label * 1.5;
-        let plot_w = (width - cb_w - label_w - margin * 2.0 - axis_margin_left - 8.0).max(10.0);
-        // One Å is as long down as across: the largest box of the slice's own
-        // shape that fits, in the middle of the room there is.
-        let [a, b] = slice.edges;
-        let span = |i: [f64; 4]| (i.into_iter().fold(f64::MAX, f64::min), i.into_iter().fold(f64::MIN, f64::max));
-        let ((x0, x1), (y0, y1)) = (span([0.0, a.0, b.0, a.0 + b.0]), span([0.0, a.1, b.1, a.1 + b.1]));
-        let scale = (plot_w / (x1 - x0).max(1e-6)).min(plot_h / (y1 - y0).max(1e-6));
-        let (w, h) = ((x1 - x0) * scale, (y1 - y0) * scale);
-        let (plot_x, plot_y) = (plot_x + 0.5 * (plot_w - w), plot_y + 0.5 * (plot_h - h));
-        let spare = (plot_w - w, plot_h - h);
-        let (plot_w, plot_h) = (w, h);
-        let cb_x = plot_x + plot_w + 8.0;
-        PlotLayout {
-            plot_x,
-            plot_y,
-            plot_w,
-            plot_h,
-            cb_x,
-            cb_w,
-            cb_numbers,
-            scale,
-            low: (x0, y0),
-            edges: slice.edges,
-            spare,
-        }
-    }
-}
-
-/// Whether the slice's edges meet at another angle than 90° (to 0.06°).
-fn is_oblique(slice: &DensitySlice) -> bool {
-    slice.edges[1].0.abs() > 1e-3 * slice.edges[1].1.abs()
-}
-
-/// `raster`: heatmap pixels per unit of the canvas (1 on screen).
-fn draw_scene(
-    cr: &cairo::Context,
-    width: f64,
-    height: f64,
-    slice: &DensitySlice,
-    isolines: &[Isoline],
-    atoms: &[ProjectedAtom],
-    colormap: ColormapChoice,
-    is_export: bool,
-    export_settings: Option<&crate::config::ExportPlotSettings>,
-    clip_to_cell: bool,
-    color_scheme: ColorScheme,
-    raster: f64,
-) {
-    let ps = if is_export {
-        match export_settings {
-            Some(cfg) => PlotStyle::export(cfg),
-            None => PlotStyle::export_default(),
-        }
-    } else {
-        PlotStyle::screen()
-    };
-    let ly = PlotLayout::compute(width, height, &ps, slice);
-    let n_rows = slice.n_rows;
-    let n_cols = slice.n_cols;
-    let range = slice.data_max - slice.data_min;
-
-    // ── Cell boundary clipping for HKL slices ──
-    // An axis slice is the cell's own face: at its angle, which may be oblique.
-    let oblique = is_oblique(slice);
-    let face = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-    let outline: &[(f64, f64)] = if oblique { &face } else { &slice.cell_boundary_uv };
-    let use_clip = (clip_to_cell || oblique) && outline.len() >= 3;
-    if use_clip {
-        // Outside the cell: a shade of its own on screen, the page in a figure.
-        if !is_export {
-            cr.set_source_rgb(0.15, 0.15, 0.15);
-            cr.rectangle(ly.plot_x, ly.plot_y, ly.plot_w, ly.plot_h);
-            let _ = cr.fill();
-        }
-
-        // Now clip to the polygon for heatmap + isolines + atoms
-        cr.save().ok();
-        cr.new_path();
-        for p in outline {
-            let (px, py) = ly.at(p.0, p.1);
-            cr.line_to(px, py);
-        }
-        cr.close_path();
-        cr.clip();
-    }
-
-    // ── Heatmap via bilinear-interpolated ImageSurface ──
-    let pw = (ly.plot_w * raster).ceil() as i32;
-    let ph = (ly.plot_h * raster).ceil() as i32;
-
-    if n_rows > 0 && n_cols > 0 && pw > 0 && ph > 0 {
-        if let Ok(mut surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, pw, ph) {
-            {
-                let stride = surf.stride() as usize;
-                let mut data = surf.data().expect("ImageSurface data lock failed");
-
-                for py in 0..ph as usize {
-                    for px in 0..pw as usize {
-                        // Outside an oblique face the clip hides the pixel.
-                        let (x, y) = ly.fractions((px as f64 + 0.5) / raster, (py as f64 + 0.5) / raster);
-                        let gx = x.clamp(0.0, 1.0) * (n_cols - 1) as f64;
-                        let gy = y.clamp(0.0, 1.0) * (n_rows - 1) as f64;
-
-                        let col0 = gx.floor() as usize;
-                        let row0 = gy.floor() as usize;
-                        let col1 = (col0 + 1).min(n_cols - 1);
-                        let row1 = (row0 + 1).min(n_rows - 1);
-
-                        let tx = gx - gx.floor();
-                        let ty = gy - gy.floor();
-
-                        // Bilinear interpolation
-                        let v = (1.0 - tx) * (1.0 - ty) * slice.data[row0][col0]
-                            + tx * (1.0 - ty) * slice.data[row0][col1]
-                            + (1.0 - tx) * ty * slice.data[row1][col0]
-                            + tx * ty * slice.data[row1][col1];
-
-                        let t = if range.abs() < 1e-12 {
-                            0.5
-                        } else {
-                            (v - slice.data_min) / range
-                        };
-                        let (r, g, b) = colormap_rgb(colormap, t);
-
-                        // Cairo Rgb24: B G R X byte order
-                        let off = py * stride + px * 4;
-                        data[off] = (b * 255.0) as u8;
-                        data[off + 1] = (g * 255.0) as u8;
-                        data[off + 2] = (r * 255.0) as u8;
-                        data[off + 3] = 0xff;
-                    }
-                }
-            }
-
-            // Only the plot's own area: the last pixels may reach past it.
-            cr.save().ok();
-            cr.rectangle(ly.plot_x, ly.plot_y, ly.plot_w, ly.plot_h);
-            cr.clip();
-            cr.translate(ly.plot_x, ly.plot_y);
-            cr.scale(1.0 / raster, 1.0 / raster);
-            let _ = cr.set_source_surface(&surf, 0.0, 0.0);
-            let _ = cr.paint();
-            cr.restore().ok();
-        }
-    }
-
-    // ── Dashed isolines ──
-    let palette: &[(f64, f64, f64)] = &[
-        (1.0, 1.0, 1.0),
-        (1.0, 1.0, 0.0),
-        (1.0, 0.5, 0.0),
-        (0.0, 1.0, 1.0),
-        (1.0, 0.0, 1.0),
-        (0.5, 1.0, 0.0),
-        (1.0, 0.0, 0.0),
-        (0.0, 0.5, 1.0),
-    ];
-    cr.set_line_width(ps.isoline_width);
-    let dash_len = if is_export { 8.0 } else { 6.0 };
-    let dash_gap = if is_export { 4.0 } else { 3.0 };
-    for (i, iso) in isolines.iter().enumerate() {
-        let (r, g, b) = palette[i % palette.len()];
-        cr.set_source_rgba(r, g, b, 0.85);
-        cr.set_dash(&[dash_len, dash_gap], (i as f64) * 2.0);
-        for &((x1, y1), (x2, y2)) in &iso.segments {
-            let ((x1, y1), (x2, y2)) = (ly.at(x1, y1), ly.at(x2, y2));
-            cr.move_to(x1, y1);
-            cr.line_to(x2, y2);
-            let _ = cr.stroke();
-        }
-    }
-    cr.set_dash(&[], 0.0);
-
-    // ── Atom overlay ──
-    if !atoms.is_empty() {
-        cr.set_font_size(ps.font_atom_label);
-        let atom_radius = if is_export { 8.0 } else { 6.0 };
-        for atom in atoms {
-            let (ax, ay) = ly.at(atom.x, atom.y);
-
-            // Clamp to plot area
-            if ax < ly.plot_x - 0.5
-                || ax > ly.plot_x + ly.plot_w + 0.5
-                || ay < ly.plot_y - 0.5
-                || ay > ly.plot_y + ly.plot_h + 0.5
-            {
-                continue;
-            }
-
-            let alpha = (1.0 - atom.distance_ang * 2.0).clamp(0.3, 1.0);
-            let (er, eg, eb) = get_element_color(&atom.element, color_scheme);
-
-            // Filled circle with dark outline. The last atom's label leaves the
-            // pen where it ends; without a new path a line joins it to this one.
-            cr.new_path();
-            cr.arc(ax, ay, atom_radius, 0.0, 2.0 * std::f64::consts::PI);
-            cr.set_source_rgba(er, eg, eb, alpha);
-            let _ = cr.fill_preserve();
-            cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
-            cr.set_line_width(if is_export { 1.5 } else { 1.0 });
-            let _ = cr.stroke();
-
-            // Label — with contrast outline on export for readability
-            if is_export {
-                cr.set_source_rgba(0.0, 0.0, 0.0, alpha * 0.7);
-                for &(dx, dy) in &[(-0.8, 0.0), (0.8, 0.0), (0.0, -0.8), (0.0, 0.8)] {
-                    cr.move_to(ax + atom_radius + 2.0 + dx, ay + 3.0 + dy);
-                    let _ = cr.show_text(&atom.element);
-                }
-            }
-            cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
-            cr.move_to(ax + atom_radius + 2.0, ay + 3.0);
-            let _ = cr.show_text(&atom.element);
-        }
-    }
-
-    // ── Restore clip and draw cell boundary outline ──
-    if use_clip {
-        cr.restore().ok();
-        // Polygon outline: dark for export (white bg), light for screen (dark bg)
-        if is_export {
-            cr.set_source_rgba(0.2, 0.2, 0.2, 0.9);
-        } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
-        }
-        cr.set_line_width(if is_export { 2.0 } else { 1.5 });
-        cr.new_path();
-        for p in outline {
-            let (px, py) = ly.at(p.0, p.1);
-            cr.line_to(px, py);
-        }
-        cr.close_path();
-        let _ = cr.stroke();
-    }
-
-    // ── Plot border (skip when clipped — polygon boundary replaces it) ──
-    if !use_clip {
-        cr.set_source_rgb(ps.fg_color.0, ps.fg_color.1, ps.fg_color.2);
-        cr.set_line_width(ps.border_width);
-        cr.rectangle(ly.plot_x, ly.plot_y, ly.plot_w, ly.plot_h);
-        let _ = cr.stroke();
-    }
-
-    // ── Axis labels and ticks ──
-    draw_axis_labels(cr, &ly, slice, &ps);
-
-    // ── Colourbar ──
-    draw_colorbar(cr, &ly, slice, colormap, &ps);
-}
-
-/// Multiples of 1, 2 or 5 × 10ⁿ from `lo` to `hi`: at most `room` of them, and
-/// never more than seven.
-fn round_ticks(lo: f64, hi: f64, room: f64) -> Vec<f64> {
-    let least = (hi - lo) / room.clamp(1.0, 6.0);
-    if !(least.is_finite() && least > 0.0) {
-        return Vec::new();
-    }
-    let ten = 10f64.powf(least.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * ten).find(|s| *s >= least * (1.0 - 1e-9)).unwrap_or(10.0 * ten);
-    let slack = 1e-6 * step;
-    let first = ((lo - slack) / step).ceil() as i64;
-    let last = ((hi + slack) / step).floor() as i64;
-    (first..=last).map(|k| k as f64 * step).collect()
-}
-
-/// The numbers of `round_ticks`, with the decimals their step needs.
-fn tick_texts(ticks: &[f64]) -> Vec<String> {
-    let step = if ticks.len() > 1 { ticks[1] - ticks[0] } else { ticks.first().copied().unwrap_or(1.0).abs() };
-    let exponent = if step > 0.0 { (step.log10() + 1e-9).floor() as i32 } else { 0 };
-    ticks
-        .iter()
-        .map(|v| {
-            let plain = (-3..5).contains(&exponent);
-            let t = match (plain, v.abs() < 1e-9 * step) {
-                (true, zero) => format!("{:.*}", (-exponent).max(0) as usize, if zero { 0.0 } else { *v }),
-                (false, true) => "0".into(),
-                (false, false) => format!("{v:.0e}"),
-            };
-            t.replace('-', "\u{2212}")
+impl Placed {
+    /// The point of the plane (Å) under a canvas position, inside the axes.
+    fn plane_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let f = &self.axes;
+        let (x, y) = ((x - self.corner.0) / self.scale, (y - self.corner.1) / self.scale);
+        let inside = self.scale > 0.0 && x >= f.left && x <= f.right && y >= f.top && y <= f.bottom;
+        inside.then(|| {
+            (
+                f.x_min + (x - f.left) / (f.right - f.left) * (f.x_max - f.x_min),
+                f.y_min + (f.bottom - y) / (f.bottom - f.top) * (f.y_max - f.y_min),
+            )
         })
-        .collect()
+    }
 }
 
-fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, ps: &PlotStyle) {
-    // The plot's vertical is perpendicular to its first axis; only in a
-    // right-angled cell is that the second one.
-    let y_label = if is_oblique(slice) {
-        format!("normal to {}", slice.x_label)
-    } else {
-        slice.y_label.clone()
-    };
-    let (r, g, b) = ps.fg_color;
-    cr.set_source_rgb(r, g, b);
-    cr.set_font_size(ps.font_axis_label);
-
-    // X-axis label — centered below ticks
-    let x_label_w = cr
-        .text_extents(&slice.x_label)
-        .map(|te| te.width())
-        .unwrap_or(0.0);
-    let x_label_x = ly.plot_x + ly.plot_w * 0.5 - x_label_w * 0.5;
-    // Below the tick numbers (whose baseline is at +tick_length+font_tick+2),
-    // dropped by the axis-label height so the two never overlap.
-    let x_label_y =
-        ly.plot_y + ly.plot_h + ps.tick_length + ps.font_tick_label + ps.font_axis_label + 8.0;
-    cr.move_to(x_label_x, x_label_y);
-    let _ = cr.show_text(&slice.x_label);
-
-    // Y-axis label (rotated) — centered alongside ticks
+/// Draw the slice's figure into a `w` × `h` canvas right of `left`, as large
+/// as it fits.
+fn draw_slice(cr: &gtk4::cairo::Context, left: f64, w: f64, h: f64, slice: &Slice, style: &Style) -> Placed {
+    cr.set_source_rgb(0.82, 0.82, 0.82);
+    cr.paint().ok();
+    let panels = std::slice::from_ref(&slice.plot);
+    let (fw, fh) = plot::page_size(panels, &[], style);
+    let margin = 12.0;
+    let scale = ((w - left - 2.0 * margin) / fw).min((h - 2.0 * margin) / fh).max(0.01);
+    let corner = (left + (w - left - scale * fw) / 2.0, (h - scale * fh) / 2.0);
     cr.save().ok();
-    let y_label_w = cr
-        .text_extents(&y_label)
-        .map(|te| te.width())
-        .unwrap_or(0.0);
-    let y_label_x = ly.plot_x - ps.tick_length - ps.font_tick_label * 2.4 - 6.0;
-    let y_label_y = ly.plot_y + ly.plot_h * 0.5 + y_label_w * 0.5;
-    cr.move_to(y_label_x, y_label_y);
-    cr.rotate(-std::f64::consts::FRAC_PI_2);
-    let _ = cr.show_text(&y_label);
+    cr.translate(corner.0, corner.1);
+    cr.scale(scale, scale);
+    let axes = plot::draw_row(cr, panels, &[], style, None).into_iter().next().unwrap_or_default();
     cr.restore().ok();
-
-    // Tick marks — 5 ticks along each axis
-    let (sr, sg, sb) = ps.fg_secondary;
-    cr.set_font_size(ps.font_tick_label);
-    cr.set_source_rgb(sr, sg, sb);
-    // Round values, as many as there is room for.
-    let (low_x, low_y) = ly.low;
-    let xs = round_ticks(low_x, low_x + ly.plot_w / ly.scale, ly.plot_w / (ps.font_tick_label * 3.2));
-    for (val_x, tick_str) in xs.iter().zip(tick_texts(&xs)) {
-        let tx = ly.plot_x + (val_x - low_x) * ly.scale;
-        cr.move_to(tx, ly.plot_y + ly.plot_h);
-        cr.line_to(tx, ly.plot_y + ly.plot_h + ps.tick_length);
-        let _ = cr.stroke();
-        let tick_w = cr
-            .text_extents(&tick_str)
-            .map(|te| te.width())
-            .unwrap_or(0.0);
-        cr.move_to(
-            tx - tick_w * 0.5,
-            ly.plot_y + ly.plot_h + ps.tick_length + ps.font_tick_label + 2.0,
-        );
-        let _ = cr.show_text(&tick_str);
-    }
-    let ys = round_ticks(low_y, low_y + ly.plot_h / ly.scale, ly.plot_h / (ps.font_tick_label * 2.5));
-    for (val_y, tick_str_y) in ys.iter().zip(tick_texts(&ys)) {
-        let ty = ly.plot_y + (val_y - low_y) * ly.scale;
-        cr.move_to(ly.plot_x - ps.tick_length, ty);
-        cr.line_to(ly.plot_x, ty);
-        let _ = cr.stroke();
-        let (tw_y, th_y) = cr
-            .text_extents(&tick_str_y)
-            .map(|te| (te.width(), te.height()))
-            .unwrap_or((0.0, 0.0));
-        cr.move_to(ly.plot_x - ps.tick_length - tw_y - 3.0, ty + th_y * 0.4);
-        let _ = cr.show_text(&tick_str_y);
-    }
+    Placed { scale, corner, axes }
 }
 
-/// Save the slice as a figure: PDF for `*.pdf`, else PNG. `size` (pt) is the
-/// matplotlib style's figure size; the page is cut down to what the slice's
-/// shape leaves of it, so fonts are the points set in Preferences.
-fn export_slice(
-    path: &std::path::Path,
-    size: (f64, f64),
-    dpi: f64,
-    slice: &DensitySlice,
-    isolines: &[Isoline],
-    atoms: &[ProjectedAtom],
-    colormap: ColormapChoice,
-    cfg: &crate::config::ExportPlotSettings,
-    clip_to_cell: bool,
-    color_scheme: ColorScheme,
-) -> Result<(), String> {
-    let (w, h) = PlotLayout::page(size, &PlotStyle::export(cfg), slice);
-    let per_pt = dpi / 72.0;
-    let draw = |cr: &cairo::Context| -> Result<(), String> {
-        cr.set_source_rgb(1.0, 1.0, 1.0);
-        cr.paint().map_err(|e| e.to_string())?;
-        draw_scene(cr, w, h, slice, isolines, atoms, colormap, true, Some(cfg), clip_to_cell, color_scheme, per_pt);
-        cr.status().map_err(|e| e.to_string())
-    };
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-        let surf = cairo::PdfSurface::new(w, h, path).map_err(|e| e.to_string())?;
-        draw(&cairo::Context::new(&surf).map_err(|e| e.to_string())?)?;
-        surf.finish();
-        surf.status().map_err(|e| e.to_string())
-    } else {
-        let px = |x: f64| (x * per_pt).round() as i32;
-        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, px(w), px(h)).map_err(|e| e.to_string())?;
-        {
-            let cr = cairo::Context::new(&surf).map_err(|e| e.to_string())?;
-            cr.scale(per_pt, per_pt);
-            draw(&cr)?;
-        }
-        let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        surf.write_to_png(&mut file).map_err(|e| e.to_string())
-    }
-}
-
-fn draw_colorbar(
-    cr: &cairo::Context,
-    ly: &PlotLayout,
-    slice: &DensitySlice,
-    colormap: ColormapChoice,
-    ps: &PlotStyle,
-) {
-    let steps = 256usize;
-    let step_h = ly.plot_h / steps as f64;
-    for i in 0..steps {
-        let t = 1.0 - i as f64 / (steps - 1) as f64;
-        let (r, g, b) = colormap_rgb(colormap, t);
-        cr.set_source_rgb(r, g, b);
-        cr.rectangle(
-            ly.cb_x,
-            ly.plot_y + i as f64 * step_h,
-            ly.cb_w,
-            // Overlap the next strip, so no seam shows; not past the end.
-            (step_h + 1.0).min(ly.plot_h - i as f64 * step_h),
-        );
-        let _ = cr.fill();
-    }
-    let (br, bg, bb) = ps.fg_secondary;
-    cr.set_source_rgb(br, bg, bb);
-    cr.set_line_width(0.8);
-    cr.rectangle(ly.cb_x, ly.plot_y, ly.cb_w, ly.plot_h);
-    let _ = cr.stroke();
-
-    let (fr, fg, fb) = ps.fg_color;
-    cr.set_source_rgb(fr, fg, fb);
-    cr.set_font_size(ps.font_colorbar);
-    let range = slice.data_max - slice.data_min;
-    let ticks = round_ticks(slice.data_min, slice.data_max, ly.plot_h / (ps.font_colorbar * 2.0));
-    let (right, tick) = (ly.cb_x + ly.cb_w, ps.tick_length * 0.6);
-    for (value, label) in ticks.iter().zip(tick_texts(&ticks)) {
-        let y = ly.plot_y + ly.plot_h * (slice.data_max - value) / range;
-        cr.move_to(right, y);
-        cr.line_to(right + tick, y);
-        let _ = cr.stroke();
-        cr.move_to(right + tick + 3.0, y + ps.font_colorbar * 0.36);
-        let _ = cr.show_text(&label);
-    }
-    // The name reads upwards beside the numbers.
-    cr.set_font_size(ps.font_axis_label);
-    let length = cr.text_extents(&slice.value_label).map_or(0.0, |e| e.width());
-    cr.save().ok();
-    cr.translate(right + tick + 3.0 + ly.cb_numbers + ps.font_axis_label * 1.1, ly.plot_y + 0.5 * (ly.plot_h + length));
-    cr.rotate(-std::f64::consts::FRAC_PI_2);
-    cr.move_to(0.0, 0.0);
-    let _ = cr.show_text(&slice.value_label);
-    cr.restore().ok();
-}
-
-/// Write a 2D row-major float64 grid as a NumPy `.npy` file (format v1.0).
-/// Load it back with `numpy.load("file.npy")` → array of shape (n_rows, n_cols).
-fn write_npy_2d(path: &std::path::Path, data: &[Vec<f64>], n_rows: usize, n_cols: usize) -> std::io::Result<()> {
+/// Write the slice's values as a NumPy array (float64, row-major), the top row
+/// of the picture first.
+fn write_npy(path: &std::path::Path, s: &Slice) -> std::io::Result<()> {
     use std::io::Write;
+    let (nx, ny) = (s.samples.x.len(), s.samples.y.len());
+    let mut header = format!("{{'descr': '<f8', 'fortran_order': False, 'shape': ({ny}, {nx}), }}");
+    // The header and what precedes it fill a multiple of 64 bytes.
+    while (10 + header.len() + 1) % 64 != 0 {
+        header.push(' ');
+    }
+    header.push('\n');
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-    // Header dict; total of (10-byte preamble + header) must be 64-byte aligned.
-    let dict = format!(
-        "{{'descr': '<f8', 'fortran_order': False, 'shape': ({}, {}), }}",
-        n_rows, n_cols
-    );
-    let preamble = 10usize; // 6 magic + 2 version + 2 header-len
-    let mut header_len = dict.len() + 1; // +1 for trailing '\n'
-    let pad = (64 - (preamble + header_len) % 64) % 64;
-    header_len += pad;
-    f.write_all(b"\x93NUMPY")?; // magic
-    f.write_all(&[1u8, 0u8])?; // version 1.0
-    f.write_all(&(header_len as u16).to_le_bytes())?;
-    f.write_all(dict.as_bytes())?;
-    f.write_all(&vec![b' '; pad])?;
-    f.write_all(b"\n")?;
-    for row in data.iter().take(n_rows) {
-        for &v in row.iter().take(n_cols) {
+    f.write_all(b"\x93NUMPY\x01\x00")?;
+    f.write_all(&(header.len() as u16).to_le_bytes())?;
+    f.write_all(header.as_bytes())?;
+    for row in s.samples.z.chunks(nx).rev() {
+        for v in row {
             f.write_all(&v.to_le_bytes())?;
         }
     }
     f.flush()
 }
 
-/// Write a JSON sidecar describing the slice axes so the raw `.npy` can be
-/// plotted with correct physical extents.
-fn write_slice_metadata(path: &std::path::Path, slice: &DensitySlice, what: &str, unit: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-    // Hand-rolled JSON (no serde dep needed here); labels have no quotes/escapes.
-    let json = format!(
-        "{{\n  \"quantity\": \"{what}\",\n  \"unit\": \"{unit}\",\n  \"shape\": [{}, {}],\n  \"x_label\": \"{}\",\n  \"y_label\": \"{}\",\n  \
-         \"x_extent_ang\": {},\n  \"y_extent_ang\": {},\n  \"edges_ang\": [[{}, {}], [{}, {}]],\n  \"data_min\": {},\n  \
-         \"data_max\": {},\n  \"plane\": \"{}\",\n  \"position_frac\": {},\n  \
-         \"note\": \"data is row-major (n_rows, n_cols); extent = [0, x_extent_ang, 0, y_extent_ang] for imshow(origin='upper')\"\n}}\n",
-        slice.n_rows,
-        slice.n_cols,
-        slice.x_label.replace('"', "'"),
-        slice.y_label.replace('"', "'"),
-        slice.x_extent_ang,
-        slice.y_extent_ang,
-        slice.edges[0].0,
-        slice.edges[0].1,
-        slice.edges[1].0,
-        slice.edges[1].1,
-        slice.data_min,
-        slice.data_max,
-        slice.plane_annotation.replace('"', "'"),
-        slice.position,
-    );
-    f.write_all(json.as_bytes())?;
-    f.flush()
+/// What the numbers of `write_npy` are, and where in the crystal they lie.
+fn slice_metadata(s: &Slice, what: &str, unit: &str) -> serde_json::Value {
+    let (x, y) = (&s.samples.x, &s.samples.y);
+    let span = |v: &[f64]| [v[0], v[v.len() - 1]];
+    let xyz = |v: nalgebra::Vector3<f64>| [v.x, v.y, v.z];
+    serde_json::json!({
+        "quantity": what,
+        "unit": unit,
+        "shape": [y.len(), x.len()],
+        "x_label": s.frame.names.0.clone() + " (Å)",
+        "y_label": s.frame.names.1.clone() + " (Å)",
+        "x_extent_ang": x[x.len() - 1] - x[0],
+        "y_extent_ang": y[y.len() - 1] - y[0],
+        "x_range_ang": span(x),
+        "y_range_ang": span(y),
+        "origin_cartesian_ang": xyz(s.frame.origin),
+        "x_direction": xyz(s.frame.u),
+        "y_direction": xyz(s.frame.v),
+        "cell_outline_ang": s.frame.outline,
+        "data_min": s.extremes.0,
+        "data_max": s.extremes.1,
+        "about": s.plot.provenance,
+        "note": "row 0 is the top of the picture (largest y): imshow(data, extent=x_range_ang + y_range_ang). The point (x, y) is at origin + x * x_direction + y * y_direction.",
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -939,7 +365,7 @@ fn draw_3d_preview(
     }
 
     // ── Draw slice plane ──
-    let plane_poly = compute_slice_plane_polygon(state, lat);
+    let plane_poly = slice_polygon(state);
     if plane_poly.len() >= 3 {
         let projected: Vec<(f64, f64)> = plane_poly
             .iter()
@@ -987,47 +413,14 @@ fn draw_3d_preview(
     }
 }
 
-/// Compute the intersection polygon of the current slice plane with the unit cell.
-/// Returns fractional coordinates of the polygon vertices, angularly sorted.
-fn compute_slice_plane_polygon(state: &ChargeDensityState, _lat: &[[f64; 3]; 3]) -> Vec<[f64; 3]> {
-    if state.use_hkl {
-        // Use the MillerPlane intersection logic for HKL planes
-        use crate::model::miller::MillerPlane;
-        let h = state.hkl[0];
-        let k = state.hkl[1];
-        let l = state.hkl[2];
-        if h == 0 && k == 0 && l == 0 {
-            return Vec::new();
-        }
-        // Map offset [0,1] to the MillerPlane shift convention: h*fx + k*fy + l*fz = d
-        // Cell corners give d in range [d_min, d_max]
-        let hf = h as f64;
-        let kf = k as f64;
-        let lf = l as f64;
-        let corner_ds: [f64; 8] = [0.0, hf, kf, lf, hf + kf, hf + lf, kf + lf, hf + kf + lf];
-        let d_min = corner_ds.iter().cloned().fold(f64::INFINITY, f64::min);
-        let d_max = corner_ds.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let shift = d_min + state.hkl_offset.clamp(0.0, 1.0) * (d_max - d_min);
-        let plane = MillerPlane::new(h, k, l, shift);
-        plane.get_intersection_points()
-    } else {
-        // Fractional axis planes: XY/XZ/YZ — always a parallelogram
-        let p = state.slice_pos.clamp(0.0, 1.0);
-        match state.plane {
-            SlicePlane::XY => {
-                // z = p: corners (0,0,p) (1,0,p) (1,1,p) (0,1,p)
-                vec![[0.0, 0.0, p], [1.0, 0.0, p], [1.0, 1.0, p], [0.0, 1.0, p]]
-            }
-            SlicePlane::XZ => {
-                // y = p: corners (0,p,0) (1,p,0) (1,p,1) (0,p,1)
-                vec![[0.0, p, 0.0], [1.0, p, 0.0], [1.0, p, 1.0], [0.0, p, 1.0]]
-            }
-            SlicePlane::YZ => {
-                // x = p: corners (p,0,0) (p,1,0) (p,1,1) (p,0,1)
-                vec![[p, 0.0, 0.0], [p, 1.0, 0.0], [p, 1.0, 1.0], [p, 0.0, 1.0]]
-            }
-        }
-    }
+/// The outline of the current slice in the cell (fractional coordinates): the
+/// plane's cut through it, or for a plane through atoms the part shown.
+fn slice_polygon(state: &ChargeDensityState) -> Vec<[f64; 3]> {
+    let (Some(s), Some((_, field))) = (state.shown(), &state.field) else { return Vec::new() };
+    let r = &s.frame.rect;
+    let corners = [(r.x.0, r.y.0), (r.x.1, r.y.0), (r.x.1, r.y.1), (r.x.0, r.y.1)];
+    let points: &[(f64, f64)] = if s.frame.outline.is_empty() { &corners } else { &s.frame.outline };
+    points.iter().map(|p| (field.to_frac * s.frame.point(p.0, p.1)).into()).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1059,23 +452,20 @@ pub fn build(app_state: Option<Rc<RefCell<crate::state::AppState>>>) -> Box {
 pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initial: Option<&std::path::Path>) -> Box {
     let state = Rc::new(RefCell::new(ChargeDensityState::default()));
 
-    // Capture export_plot config for use in export closure
-    let export_cfg = app_state
+    let (spec, first_cmap) = app_state
         .as_ref()
-        .map(|s| s.borrow().config.export_plot.clone())
+        .map(|s| {
+            let c = &s.borrow().config;
+            (c.plot_style.clone(), c.export_plot.default_colormap)
+        })
         .unwrap_or_default();
-
-    // Apply default colormap from preferences
     {
         let mut s = state.borrow_mut();
-        s.colormap = match export_cfg.default_colormap {
-            0 => ColormapChoice::Viridis,
-            1 => ColormapChoice::Plasma,
-            2 => ColormapChoice::BlueWhiteRed,
-            3 => ColormapChoice::Grayscale,
-            _ => ColormapChoice::Viridis,
-        };
+        s.style = load_style(&spec);
+        s.style_spec = spec.clone();
+        s.scheme = app_state.as_ref().map(|s| s.borrow().config.color_scheme).unwrap_or_default();
     }
+    let placed = Rc::new(Cell::new(Placed::default()));
 
     let root = Box::new(Orientation::Horizontal, 10);
     root.set_margin_top(10);
@@ -1125,6 +515,11 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     status_label.set_halign(Align::Start);
     status_label.add_css_class("dim-label");
     left_pane.append(&status_label);
+    let pointer_label = Label::new(Some(" "));
+    pointer_label.set_halign(Align::Start);
+    pointer_label.add_css_class("dim-label");
+    pointer_label.add_css_class("numeric");
+    left_pane.append(&pointer_label);
 
     root.append(&left_pane);
 
@@ -1178,101 +573,61 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
 
     right_pane.append(&Separator::new(Orientation::Horizontal));
 
-    // ── 3D Preview controls ──
-    let lbl_3d = Label::new(Some("Slice: 3D inset"));
-    lbl_3d.add_css_class("title-4");
-    lbl_3d.set_halign(Align::Start);
-    right_pane.append(&lbl_3d);
-
-    let check_3d_atoms = CheckButton::with_label("Show Atoms");
-    right_pane.append(&check_3d_atoms);
-
-    let check_3d_cell = CheckButton::with_label("Show Cell Box");
-    right_pane.append(&check_3d_cell);
-
-    right_pane.append(&Separator::new(Orientation::Horizontal));
-
-    // ── Normalization ──
-    let check_normalize = CheckButton::with_label("Normalize to e/ų");
-    check_normalize.set_active(true);
-    right_pane.append(&check_normalize);
-
-    right_pane.append(&Separator::new(Orientation::Horizontal));
-
     // ── Slice section ──
-    let lbl_slice = Label::new(Some("Slice"));
-    lbl_slice.add_css_class("title-4");
-    lbl_slice.set_halign(Align::Start);
-    right_pane.append(&lbl_slice);
+    let heading = |text: &str| {
+        let l = Label::new(Some(text));
+        l.add_css_class("title-4");
+        l.set_halign(Align::Start);
+        l
+    };
+    let named = |text: &str, w: &gtk4::Widget| {
+        let row = Box::new(Orientation::Horizontal, 6);
+        let l = Label::new(Some(text));
+        l.set_width_chars(9);
+        l.set_xalign(0.0);
+        w.set_hexpand(true);
+        row.append(&l);
+        row.append(w);
+        row
+    };
+    right_pane.append(&heading("Slice"));
+    let plane_dd = gtk4::DropDown::from_strings(&["XY face", "XZ face", "YZ face", "(h k l) plane", "Through three atoms"]);
+    plane_dd.set_tooltip_text(Some("A face of the cell, any lattice plane, or the plane of a bond angle"));
+    right_pane.append(&named("Plane", plane_dd.upcast_ref()));
 
-    let radio_frac = CheckButton::with_label("Fractional plane");
-    radio_frac.set_active(true);
-    let radio_hkl = CheckButton::with_label("HKL plane");
-    radio_hkl.set_group(Some(&radio_frac));
-    let mode_row = Box::new(Orientation::Horizontal, 12);
-    mode_row.append(&radio_frac);
-    mode_row.append(&radio_hkl);
-    right_pane.append(&mode_row);
+    let hkl_row = Box::new(Orientation::Horizontal, 4);
+    let index_spin = |v: f64| {
+        let s = SpinButton::with_range(-10.0, 10.0, 1.0);
+        s.set_value(v);
+        s.set_width_chars(3);
+        s.set_hexpand(true);
+        s
+    };
+    let (spin_h, spin_k, spin_l) = (index_spin(1.0), index_spin(1.0), index_spin(0.0));
+    for w in [&spin_h, &spin_k, &spin_l] {
+        hkl_row.append(w);
+    }
+    let hkl_box = named("h  k  l", hkl_row.upcast_ref());
+    hkl_box.set_visible(false);
+    right_pane.append(&hkl_box);
 
-    // Fractional controls
-    let frac_box = Box::new(Orientation::Vertical, 4);
-    let plane_row = Box::new(Orientation::Horizontal, 6);
-    plane_row.append(&Label::new(Some("Plane:")));
-    let plane_combo = ComboBoxText::new();
-    plane_combo.append_text("XY  (⊥ c-axis)");
-    plane_combo.append_text("XZ  (⊥ b-axis)");
-    plane_combo.append_text("YZ  (⊥ a-axis)");
-    plane_combo.set_active(Some(0));
-    plane_combo.set_hexpand(true);
-    plane_row.append(&plane_combo);
-    frac_box.append(&plane_row);
+    let atoms_entry = gtk4::Entry::new();
+    atoms_entry.set_placeholder_text(Some("e.g. 1, 4, 5"));
+    atoms_entry.set_tooltip_text(Some(PLANE_ATOMS_HELP));
+    let atoms_box = named("Atoms", atoms_entry.upcast_ref());
+    atoms_box.set_visible(false);
+    right_pane.append(&atoms_box);
 
-    let pos_label = Label::new(Some("Position: 0.50"));
-    pos_label.set_halign(Align::Start);
+    let area_dd = gtk4::DropDown::from_strings(&["One cell", "Full rectangle", "2 \u{d7} larger", "3 \u{d7} larger"]);
+    area_dd.set_tooltip_text(Some("One cell: the plane's cut through it. Otherwise a rectangle filled with the periodic images"));
+    right_pane.append(&named("Show", area_dd.upcast_ref()));
+
+    // The position slider sits under the plot.
+    let pos_label = Label::new(Some("Position: 0.500"));
     let pos_adj = gtk4::Adjustment::new(0.5, 0.0, 1.0, 0.005, 0.1, 0.0);
     let pos_scale = Scale::new(Orientation::Horizontal, Some(&pos_adj));
     pos_scale.set_draw_value(false);
     pos_scale.set_hexpand(true);
-    right_pane.append(&frac_box);
-
-    // HKL controls
-    let hkl_box = Box::new(Orientation::Vertical, 4);
-    hkl_box.set_sensitive(false);
-    let hkl_row = Box::new(Orientation::Horizontal, 4);
-    hkl_row.append(&Label::new(Some("h:")));
-    let spin_h = SpinButton::with_range(-10.0, 10.0, 1.0);
-    spin_h.set_value(0.0);
-    spin_h.set_width_chars(3);
-    hkl_row.append(&spin_h);
-    hkl_row.append(&Label::new(Some("k:")));
-    let spin_k = SpinButton::with_range(-10.0, 10.0, 1.0);
-    spin_k.set_value(0.0);
-    spin_k.set_width_chars(3);
-    hkl_row.append(&spin_k);
-    hkl_row.append(&Label::new(Some("l:")));
-    let spin_l = SpinButton::with_range(-10.0, 10.0, 1.0);
-    spin_l.set_value(1.0);
-    spin_l.set_width_chars(3);
-    hkl_row.append(&spin_l);
-    hkl_box.append(&hkl_row);
-
-    let off_label = Label::new(Some("Offset: 0.50"));
-    off_label.set_halign(Align::Start);
-    let off_adj = gtk4::Adjustment::new(0.5, 0.0, 1.0, 0.005, 0.1, 0.0);
-    let off_scale = Scale::new(Orientation::Horizontal, Some(&off_adj));
-    off_scale.set_draw_value(false);
-    off_scale.set_hexpand(true);
-    right_pane.append(&hkl_box);
-
-    {
-        let fb = frac_box.clone();
-        let hb = hkl_box.clone();
-        radio_hkl.connect_toggled(move |r| {
-            let hkl = r.is_active();
-            fb.set_sensitive(!hkl);
-            hb.set_sensitive(hkl);
-        });
-    }
 
     right_pane.append(&Separator::new(Orientation::Horizontal));
 
@@ -1302,116 +657,128 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
 
     right_pane.append(&Separator::new(Orientation::Horizontal));
 
-    // ── Isolines ──
-    let lbl_iso = Label::new(Some("Isolines"));
-    lbl_iso.add_css_class("title-4");
-    lbl_iso.set_halign(Align::Start);
-    right_pane.append(&lbl_iso);
+    // ── Colours ──
+    right_pane.append(&heading("Colours"));
+    let check_map = CheckButton::with_label("Colour map");
+    check_map.set_active(true);
+    check_map.set_tooltip_text(Some("Off: contour lines only"));
+    right_pane.append(&check_map);
+    let cmap_names: Vec<&'static str> = crate::rendering::mpl_cmaps::NAMES.to_vec();
+    let mut items = vec!["Automatic".to_string()];
+    // Diverging maps with blue for the negative side, as matplotlib users write them.
+    let cmap_specs: Vec<String> = std::iter::once(String::new())
+        .chain(cmap_names.iter().map(|n| if matches!(*n, "RdBu" | "RdYlBu") { format!("{n}_r") } else { n.to_string() }))
+        .collect();
+    items.extend(cmap_specs[1..].iter().cloned());
+    let cmap_dd = gtk4::DropDown::from_strings(&items.iter().map(String::as_str).collect::<Vec<_>>());
+    cmap_dd.set_tooltip_text(Some("Automatic: the plot style's map (viridis unless it says otherwise), and red\u{2013}white\u{2013}blue for data with two signs"));
+    // Preferences' default: Viridis (automatic), Plasma, Blue\u{2013}White\u{2013}Red, Grayscale.
+    // White belongs at zero, so the diverging one is for data with two signs.
+    let wanted = ["", "plasma", "", "gray"].get(first_cmap).copied().unwrap_or("");
+    let signed_cmap = if first_cmap == 2 { "bwr" } else { "RdBu_r" };
+    cmap_dd.set_selected(cmap_specs.iter().position(|n| n == wanted).unwrap_or(0) as u32);
+    right_pane.append(&named("Map", cmap_dd.upcast_ref()));
+    let scale_dd = gtk4::DropDown::from_strings(&["Linear", "Logarithmic"]);
+    right_pane.append(&named("Scale", scale_dd.upcast_ref()));
+    let range_row = Box::new(Orientation::Horizontal, 4);
+    let limit = |tip: &str| {
+        let e = gtk4::Entry::new();
+        e.set_placeholder_text(Some("auto"));
+        e.set_width_chars(6);
+        e.set_max_width_chars(8);
+        e.set_hexpand(true);
+        e.set_tooltip_text(Some(tip));
+        e
+    };
+    let (min_entry, max_entry) = (
+        limit("Lowest value of the colour scale. Empty: from the whole cell, so it stays the same when the plane moves"),
+        limit("Highest value of the colour scale. Empty: from the whole cell, leaving out the peaks at the nuclei; the colour bar ends in a point where values lie beyond it"),
+    );
+    range_row.append(&min_entry);
+    range_row.append(&Label::new(Some("to")));
+    range_row.append(&max_entry);
+    right_pane.append(&named("Range", range_row.upcast_ref()));
+    right_pane.append(&Separator::new(Orientation::Horizontal));
 
-    let iso_count_label = Label::new(Some("Levels: 8"));
-    iso_count_label.set_halign(Align::Start);
+    // ── Contours ──
+    right_pane.append(&heading("Contours"));
+    let iso_count_label = Label::new(Some("Contours: 8"));
     let adj_iso = gtk4::Adjustment::new(8.0, 0.0, 30.0, 1.0, 5.0, 0.0);
     let iso_scale = Scale::new(Orientation::Horizontal, Some(&adj_iso));
     iso_scale.set_draw_value(false);
     iso_scale.set_hexpand(true);
-
-    // 2D bottom bar: slice position (hkl offset in hkl mode) and isoline count.
+    iso_scale.set_tooltip_text(Some("About how many levels; they are placed at round values"));
     {
         let bar = Box::new(Orientation::Vertical, 4);
         bar.set_valign(Align::Center);
-        let row = || {
-            let r = Box::new(Orientation::Horizontal, 8);
-            r.set_margin_start(6);
-            r.set_margin_end(6);
-            r
-        };
-        for l in [&pos_label, &off_label, &iso_count_label] {
-            l.set_width_chars(14);
+        for (l, w) in [(&pos_label, &pos_scale), (&iso_count_label, &iso_scale)] {
+            l.set_width_chars(16);
             l.set_xalign(0.0);
+            let row = Box::new(Orientation::Horizontal, 8);
+            row.set_margin_start(6);
+            row.set_margin_end(6);
+            row.append(l);
+            row.append(w);
+            bar.append(&row);
         }
-        let r1 = row();
-        r1.append(&pos_label);
-        r1.append(&pos_scale);
-        r1.append(&off_label);
-        r1.append(&off_scale);
-        off_label.set_visible(false);
-        off_scale.set_visible(false);
-        let r2 = row();
-        r2.append(&iso_count_label);
-        r2.append(&iso_scale);
-        bar.append(&r1);
-        bar.append(&r2);
         bottom_stack.add_named(&bar, Some("slice"));
         bottom_stack.set_visible_child_name("slice");
-
-        let widgets = (pos_label.clone(), pos_scale.clone(), off_label.clone(), off_scale.clone());
-        radio_hkl.connect_toggled(move |r| {
-            let hkl = r.is_active();
-            widgets.0.set_visible(!hkl);
-            widgets.1.set_visible(!hkl);
-            widgets.2.set_visible(hkl);
-            widgets.3.set_visible(hkl);
-        });
     }
-
-    let spin_iso = SpinButton::new(Some(&adj_iso), 1.0, 0);
-    spin_iso.set_visible(false);
-
-    // Threshold spacing mode
-    let spacing_row = Box::new(Orientation::Horizontal, 8);
-    let radio_linear = CheckButton::with_label("Linear");
-    radio_linear.set_active(true);
-    let radio_log = CheckButton::with_label("Logarithmic");
-    radio_log.set_group(Some(&radio_linear));
-    spacing_row.append(&Label::new(Some("Spacing:")));
-    spacing_row.append(&radio_linear);
-    spacing_row.append(&radio_log);
-    right_pane.append(&spacing_row);
-
-    let lbl_custom = Label::new(Some("Custom (comma-separated):"));
-    lbl_custom.set_halign(Align::Start);
-    lbl_custom.add_css_class("dim-label");
-    right_pane.append(&lbl_custom);
+    let spacing_dd = gtk4::DropDown::from_strings(&["Linear", "Logarithmic (1, 2, 5, 10 \u{2026})"]);
+    right_pane.append(&named("Spacing", spacing_dd.upcast_ref()));
     let iso_entry = gtk4::Entry::new();
-    iso_entry.set_placeholder_text(Some("e.g. 0.1, 0.5, 1.0"));
-    right_pane.append(&iso_entry);
-
+    iso_entry.set_placeholder_text(Some("e.g. 0.05, 0.1, 0.5"));
+    iso_entry.set_tooltip_text(Some("These levels instead of the automatic ones"));
+    right_pane.append(&named("Levels", iso_entry.upcast_ref()));
+    let line_row = Box::new(Orientation::Horizontal, 4);
+    let line_dd = gtk4::DropDown::from_strings(&["Auto", "Black", "White"]);
+    line_dd.set_tooltip_text(Some("Auto: black or white, whichever shows on the colour below"));
+    line_dd.set_hexpand(true);
+    let width_spin = SpinButton::with_range(0.2, 4.0, 0.1);
+    width_spin.set_digits(1);
+    width_spin.set_value(SliceView::default().line_width);
+    width_spin.set_tooltip_text(Some("Line width, pt"));
+    line_row.append(&line_dd);
+    line_row.append(&width_spin);
+    right_pane.append(&named("Lines", line_row.upcast_ref()));
+    let check_values = CheckButton::with_label("Write values on the lines");
+    right_pane.append(&check_values);
     right_pane.append(&Separator::new(Orientation::Horizontal));
 
     // ── Atom Overlay ──
-    let lbl_atoms = Label::new(Some("Atom Overlay"));
-    lbl_atoms.add_css_class("title-4");
-    lbl_atoms.set_halign(Align::Start);
-    right_pane.append(&lbl_atoms);
-
-    let check_atoms = CheckButton::with_label("Show atoms on slice");
+    right_pane.append(&heading("Atoms"));
+    let check_atoms = CheckButton::with_label("Show atoms near the plane");
     check_atoms.set_active(true);
+    check_atoms.set_tooltip_text(Some("Filled: in the plane. Open: within the distance below"));
     right_pane.append(&check_atoms);
+    let names_dd = gtk4::DropDown::from_strings(&["None", "Element", "Element and number"]);
+    names_dd.set_selected(1);
+    right_pane.append(&named("Names", names_dd.upcast_ref()));
+    let tol_spin = SpinButton::with_range(0.01, 5.0, 0.05);
+    tol_spin.set_digits(2);
+    tol_spin.set_value(SliceView::default().tolerance);
+    tol_spin.set_tooltip_text(Some("Largest distance from the plane, \u{c5}"));
+    right_pane.append(&named("Within (\u{c5})", tol_spin.upcast_ref()));
+    right_pane.append(&Separator::new(Orientation::Horizontal));
 
-    let tol_label = Label::new(Some("Tolerance: 0.05 (frac)"));
-    tol_label.set_halign(Align::Start);
-    right_pane.append(&tol_label);
-    let tol_adj = gtk4::Adjustment::new(0.05, 0.01, 0.50, 0.01, 0.05, 0.0);
-    let tol_scale = Scale::new(Orientation::Horizontal, Some(&tol_adj));
-    tol_scale.set_draw_value(false);
-    tol_scale.set_hexpand(true);
-    right_pane.append(&tol_scale);
+    // ── 3D Preview controls ──
+    let lbl_3d = Label::new(Some("Where it cuts"));
+    lbl_3d.add_css_class("title-4");
+    lbl_3d.set_halign(Align::Start);
+    right_pane.append(&lbl_3d);
+
+    let check_3d_atoms = CheckButton::with_label("Atoms in 3D");
+    right_pane.append(&check_3d_atoms);
+
+    let check_3d_cell = CheckButton::with_label("Cell and plane in 3D");
+    right_pane.append(&check_3d_cell);
 
     right_pane.append(&Separator::new(Orientation::Horizontal));
 
-    // ── Colourmap ──
-    let lbl_cmap = Label::new(Some("Colourmap"));
-    lbl_cmap.add_css_class("title-4");
-    lbl_cmap.set_halign(Align::Start);
-    right_pane.append(&lbl_cmap);
-
-    let cmap_combo = ComboBoxText::new();
-    cmap_combo.append_text("Viridis");
-    cmap_combo.append_text("Plasma");
-    cmap_combo.append_text("Blue–White–Red");
-    cmap_combo.append_text("Grayscale");
-    cmap_combo.set_active(Some(export_cfg.default_colormap as u32));
-    right_pane.append(&cmap_combo);
+    // ── Normalization ──
+    let check_normalize = CheckButton::with_label("Normalize to e/Å³");
+    check_normalize.set_active(true);
+    right_pane.append(&check_normalize);
 
     right_pane.append(&Separator::new(Orientation::Horizontal));
 
@@ -1420,14 +787,19 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     btn_update.add_css_class("suggested-action");
     right_pane.append(&btn_update);
 
-    let btn_export = Button::with_label("Export PNG / PDF");
+    right_pane.append(&heading("Figure"));
+    let (style_specs, style_labels) = style_items(&spec);
+    let style_dd = gtk4::DropDown::from_strings(&style_labels.iter().map(String::as_str).collect::<Vec<_>>());
+    style_dd.set_tooltip_text(Some("Matplotlib style (Preferences \u{2192} Export / Plot), shared with the DOS and band plots: fonts, sizes, figure size"));
+    right_pane.append(&named("Style", style_dd.upcast_ref()));
+    let btn_export = Button::with_label("Save Figure\u{2026}");
+    btn_export.set_tooltip_text(Some("PDF, SVG or PNG, as shown"));
     right_pane.append(&btn_export);
-
-    let btn_export_data = Button::with_label("Export Data (NumPy .npy)");
-    btn_export_data.set_tooltip_text(Some(
-        "Save the raw 2D slice as a float64 .npy array (row-major) plus a \
-         .json sidecar with axis extents and labels, for custom plotting.",
-    ));
+    let btn_script = Button::with_label("Matplotlib Script\u{2026}");
+    btn_script.set_tooltip_text(Some("A Python script that draws this figure with matplotlib in the same style, plus its data beside it"));
+    right_pane.append(&btn_script);
+    let btn_export_data = Button::with_label("Export Data (NumPy .npy)\u{2026}");
+    btn_export_data.set_tooltip_text(Some("The slice's values as a float64 array, and a .json that says what they are and where they lie in the crystal"));
     right_pane.append(&btn_export_data);
 
     scroll.set_child(Some(&right_pane));
@@ -1440,33 +812,17 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     // Draw function
     {
         let st = state.clone();
-        let app_st_draw = app_state.clone();
+        let placed_draw = placed.clone();
         drawing_area.set_draw_func(move |_, cr, w, h| {
             let wf = w as f64;
             let hf = h as f64;
-            cr.set_source_rgb(0.1, 0.1, 0.1);
-            cr.rectangle(0.0, 0.0, wf, hf);
-            let _ = cr.fill();
             let st = st.borrow();
-            let scheme = app_st_draw
-                .as_ref()
-                .map(|s| s.borrow().config.color_scheme)
-                .unwrap_or_default();
-            if let Some(slice) = &st.cached_slice {
-                draw_scene(
-                    cr,
-                    wf,
-                    hf,
-                    slice,
-                    &st.cached_isolines,
-                    &st.cached_atoms,
-                    st.colormap,
-                    false,
-                    None,
-                    st.show_3d_cell,
-                    scheme,
-                    1.0,
-                );
+            let scheme = st.scheme;
+            if let Some(slice) = st.shown() {
+                // The inset has a column of its own, left of the figure.
+                let inset = st.show_3d_atoms || st.show_3d_cell;
+                let left = if inset { inset_rect(wf, hf).2 + 8.0 } else { 0.0 };
+                placed_draw.set(draw_slice(cr, left, wf, hf, slice, &st.style));
                 // ── 3D inset overlay (bottom-left corner) ──
                 if st.show_3d_atoms || st.show_3d_cell {
                     let (ix, iy, iw, ih) = inset_rect(wf, hf);
@@ -1510,10 +866,12 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                     cr.restore().ok();
                 }
             } else {
-                cr.set_source_rgb(0.55, 0.55, 0.55);
-                cr.set_font_size(15.0);
-                cr.move_to(wf / 2.0 - 120.0, hf / 2.0);
-                let _ = cr.show_text("Load a volumetric file (CHGCAR, LOCPOT, ELFCAR, XSF, Cube, QE pp.x) to visualize");
+                placed_draw.set(Placed::default());
+                let why = match &st.slice {
+                    Some(Err(e)) => e.as_str(),
+                    _ => "Load a volumetric file (CHGCAR, LOCPOT, ELFCAR, XSF, Cube, QE pp.x)",
+                };
+                canvas_message(cr, wf, hf, why);
             }
         });
     }
@@ -1530,7 +888,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         let rd = radio_down.clone();
         let rm = radio_mag.clone();
         let da = drawing_area.clone();
-        let (norm, title) = (check_normalize.clone(), lbl_ch.clone());
+        let (norm, title, update) = (check_normalize.clone(), lbl_ch.clone(), btn_update.clone());
         Rc::new(move |loaded: volumetric::LoadedVolumetric, path: std::path::PathBuf| {
             let volumetric::LoadedVolumetric { data, paired_path, prefer_magnetization } = loaded;
             let density = data.quantity == Quantity::Density;
@@ -1538,7 +896,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             for (radio, name) in [&rt, &ru, &rd, &rm].into_iter().zip(channel_names(data.quantity, data.spin_polarized)) {
                 radio.set_label(Some(&name));
             }
-            norm.set_visible(density);
+            norm.set_sensitive(density);
             let filename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
             let spin = data.spin_polarized;
             let n_atoms = data.atoms.len();
@@ -1579,13 +937,10 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 s.channel = initial_channel;
                 s.chgcar_a = Some(data);
                 s.path_a = Some(path);
-                s.recompute();
             }
-            if initial_channel == DensityChannel::Magnetization {
-                rm.set_active(true);
-            } else {
-                rt.set_active(true);
-            }
+            // Either switch may already be on: read the controls anyway.
+            if initial_channel == DensityChannel::Magnetization { &rm } else { &rt }.set_active(true);
+            update.emit_clicked();
             da.queue_draw();
         })
     };
@@ -1861,166 +1216,56 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         });
     }
 
-    // Live update: position slider
+    // What the pointer is on.
+    {
+        let (st, placed, label) = (state.clone(), placed.clone(), pointer_label.clone());
+        let motion = gtk4::EventControllerMotion::new();
+        let show = move |at: Option<(f64, f64)>| {
+            let st = st.borrow();
+            let text = at.and_then(|(x, y)| placed.get().plane_point(x, y)).zip(st.shown()).zip(st.field.as_ref()).map(|(((x, y), s), (_, field))| {
+                let f = field.to_frac * s.frame.point(x, y);
+                let unit = st.chgcar_a.as_ref().map_or("", |a| channel_unit(a.quantity, st.channel, st.normalize));
+                format!("({x:.2}, {y:.2}) \u{c5}   fractional ({:.3}, {:.3}, {:.3})   {:.5} {unit}", f.x, f.y, f.z, field.at(f))
+            });
+            label.set_text(text.as_deref().unwrap_or(" "));
+        };
+        let show = Rc::new(show);
+        let on = show.clone();
+        motion.connect_motion(move |_, x, y| on(Some((x, y))));
+        motion.connect_leave(move |_| show(None));
+        drawing_area.add_controller(motion);
+    }
+
+    // Update: read all controls.
     {
         let st = state.clone();
         let da = drawing_area.clone();
         let status = status_label.clone();
-        let lbl = pos_label.clone();
-        pos_adj.connect_value_changed(move |adj| {
-            lbl.set_text(&format!("Position: {:.2}", adj.value()));
-            let mut s = st.borrow_mut();
-            if s.chgcar_a.is_some() {
-                s.slice_pos = adj.value();
-                s.use_hkl = false;
-                s.recompute();
-                if let Some(slice) = &s.cached_slice {
-                    status.set_text(&format!(
-                        "pos={:.3} | [{:.3e} … {:.3e}] | {} atoms",
-                        adj.value(),
-                        slice.data_min,
-                        slice.data_max,
-                        s.cached_atoms.len()
-                    ));
-                }
-                da.queue_draw();
-            }
-        });
-    }
-
-    // Live update: HKL offset slider
-    {
-        let st = state.clone();
-        let da = drawing_area.clone();
-        let status = status_label.clone();
-        let lbl = off_label.clone();
-        off_adj.connect_value_changed(move |adj| {
-            lbl.set_text(&format!("Offset: {:.2}", adj.value()));
-            let mut s = st.borrow_mut();
-            if s.chgcar_a.is_some() && s.use_hkl {
-                s.hkl_offset = adj.value();
-                s.recompute();
-                if let Some(slice) = &s.cached_slice {
-                    status.set_text(&format!(
-                        "HKL offset={:.3} | [{:.3e} … {:.3e}] | {} atoms",
-                        adj.value(),
-                        slice.data_min,
-                        slice.data_max,
-                        s.cached_atoms.len()
-                    ));
-                }
-                da.queue_draw();
-            }
-        });
-    }
-
-    // Live update: isoline count slider
-    {
-        let st = state.clone();
-        let da = drawing_area.clone();
-        let lbl = iso_count_label.clone();
-        let iso_entry = iso_entry.clone();
-        adj_iso.connect_value_changed(move |adj| {
-            let n = adj.value() as usize;
-            lbl.set_text(&format!("Levels: {}", n));
-            let mut s = st.borrow_mut();
-            if s.cached_slice.is_some() {
-                s.n_iso_levels = n;
-                s.custom_thresholds = parse_thresholds(&iso_entry.text());
-                let thresholds = if s.custom_thresholds.is_empty() {
-                    auto_thresholds(
-                        s.cached_slice.as_ref().unwrap(),
-                        s.n_iso_levels,
-                        s.threshold_mode,
-                    )
-                } else {
-                    s.custom_thresholds.clone()
-                };
-                s.cached_isolines = extract_isolines(s.cached_slice.as_ref().unwrap(), &thresholds);
-                da.queue_draw();
-            }
-        });
-    }
-
-    // Live update: atom tolerance slider
-    {
-        let st = state.clone();
-        let da = drawing_area.clone();
-        let lbl = tol_label.clone();
-        tol_adj.connect_value_changed(move |adj| {
-            lbl.set_text(&format!("Tolerance: {:.2} (frac)", adj.value()));
-            let mut s = st.borrow_mut();
-            s.atom_tolerance = adj.value();
-            if s.chgcar_a.is_some() && s.cached_slice.is_some() {
-                // Recompute atom projection only (slice stays cached)
-                s.cached_atoms.clear();
-                if s.show_atoms {
-                    if let Some(ref chgcar) = s.chgcar_a {
-                        if s.use_hkl {
-                            let lat = &chgcar.lattice;
-                            let avg_len =
-                                (vec_len(&lat[0]) + vec_len(&lat[1]) + vec_len(&lat[2])) / 3.0;
-                            let tol_ang = s.atom_tolerance * avg_len;
-                            s.cached_atoms =
-                                project_atoms_hkl(chgcar, s.hkl, s.hkl_offset, tol_ang);
-                        } else {
-                            s.cached_atoms = project_atoms_fractional(
-                                chgcar,
-                                s.plane,
-                                s.slice_pos,
-                                s.atom_tolerance,
-                            );
-                        }
-                    }
-                }
-                da.queue_draw();
-            }
-        });
-    }
-
-    // Update Plot button — reads all controls
-    {
-        let st = state.clone();
-        let da = drawing_area.clone();
-        let status = status_label.clone();
-        let plane_combo = plane_combo.clone();
-        let pos_adj = pos_adj.clone();
-        let spin_iso = spin_iso.clone();
-        let iso_entry = iso_entry.clone();
-        let cmap_combo = cmap_combo.clone();
-        let check_diff = check_diff.clone();
-        let radio_up = radio_up.clone();
-        let radio_down = radio_down.clone();
-        let radio_mag = radio_mag.clone();
-        let radio_hkl = radio_hkl.clone();
-        let spin_h = spin_h.clone();
-        let spin_k = spin_k.clone();
-        let spin_l = spin_l.clone();
-        let off_adj = off_adj.clone();
-        let radio_log = radio_log.clone();
-        let check_normalize = check_normalize.clone();
-        let check_atoms = check_atoms.clone();
-        let tol_adj = tol_adj.clone();
+        let (plane_dd, area_dd, pos_adj, pos_label, pos_scale) =
+            (plane_dd.clone(), area_dd.clone(), pos_adj.clone(), pos_label.clone(), pos_scale.clone());
+        let (spin_h, spin_k, spin_l, atoms_entry) = (spin_h.clone(), spin_k.clone(), spin_l.clone(), atoms_entry.clone());
+        let (hkl_box, atoms_box) = (hkl_box.clone(), atoms_box.clone());
+        let (radio_up, radio_down, radio_mag) = (radio_up.clone(), radio_down.clone(), radio_mag.clone());
+        let (check_diff, check_normalize, check_map, check_values, check_atoms) =
+            (check_diff.clone(), check_normalize.clone(), check_map.clone(), check_values.clone(), check_atoms.clone());
+        let (cmap_dd, scale_dd, min_entry, max_entry) = (cmap_dd.clone(), scale_dd.clone(), min_entry.clone(), max_entry.clone());
+        let (adj_iso, iso_count_label, spacing_dd, iso_entry) = (adj_iso.clone(), iso_count_label.clone(), spacing_dd.clone(), iso_entry.clone());
+        let (line_dd, width_spin, names_dd, tol_spin) = (line_dd.clone(), width_spin.clone(), names_dd.clone(), tol_spin.clone());
 
         btn_update.connect_clicked(move |_| {
             let mut s = st.borrow_mut();
-            s.use_hkl = radio_hkl.is_active();
-            if s.use_hkl {
-                s.hkl = [
-                    spin_h.value_as_int(),
-                    spin_k.value_as_int(),
-                    spin_l.value_as_int(),
-                ];
-                s.hkl_offset = off_adj.value();
-            } else {
-                s.plane = match plane_combo.active() {
-                    Some(0) => SlicePlane::XY,
-                    Some(1) => SlicePlane::XZ,
-                    Some(2) => SlicePlane::YZ,
-                    _ => SlicePlane::XY,
-                };
-                s.slice_pos = pos_adj.value();
-            }
+            let kind = plane_dd.selected();
+            hkl_box.set_visible(kind == 3);
+            atoms_box.set_visible(kind == 4);
+            pos_scale.set_sensitive(kind != 4);
+            let position = pos_adj.value();
+            pos_label.set_text(&if kind == 4 { "Position: \u{2014}".to_string() } else { format!("Position: {position:.3}") });
+            iso_count_label.set_text(&format!("Contours: {}", adj_iso.value() as usize));
+            let plane = match kind {
+                3 => Ok(Plane::Hkl { hkl: [spin_h.value_as_int(), spin_k.value_as_int(), spin_l.value_as_int()], offset: position }),
+                4 => plane_atoms(&atoms_entry.text(), s.chgcar_a.as_ref().map_or(0, |a| a.atoms.len())).map(Plane::Atoms),
+                k => Ok(Plane::Axis { plane: [SlicePlane::XY, SlicePlane::XZ, SlicePlane::YZ][k.min(2) as usize], position }),
+            };
             s.channel = if radio_up.is_active() {
                 DensityChannel::SpinUp
             } else if radio_down.is_active() {
@@ -2031,55 +1276,34 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 DensityChannel::Total
             };
             s.difference_mode = check_diff.is_active();
-            s.colormap = match cmap_combo.active() {
-                Some(0) => ColormapChoice::Viridis,
-                Some(1) => ColormapChoice::Plasma,
-                Some(2) => ColormapChoice::BlueWhiteRed,
-                Some(3) => ColormapChoice::Grayscale,
-                _ => ColormapChoice::Viridis,
-            };
-            s.n_iso_levels = spin_iso.value_as_int() as usize;
-            s.custom_thresholds = parse_thresholds(&iso_entry.text());
-            s.threshold_mode = if radio_log.is_active() {
-                ThresholdMode::Logarithmic
-            } else {
-                ThresholdMode::Linear
-            };
             s.normalize = check_normalize.is_active();
-            s.show_atoms = check_atoms.is_active();
-            s.atom_tolerance = tol_adj.value();
+            let scale = |d: &gtk4::DropDown| if d.selected() == 1 { ValueScale::Log } else { ValueScale::Linear };
+            s.view = SliceView {
+                plane: plane.as_ref().copied().unwrap_or(s.view.plane),
+                area: match area_dd.selected() {
+                    0 => Area::Cell,
+                    k => Area::Rectangle(k as f64),
+                },
+                map: check_map.is_active(),
+                scale: scale(&scale_dd),
+                range: (number(&min_entry), number(&max_entry)),
+                signed_cmap: signed_cmap.into(),
+                cmap: cmap_specs.get(cmap_dd.selected() as usize).cloned().unwrap_or_default(),
+                levels: adj_iso.value() as usize,
+                level_scale: scale(&spacing_dd),
+                custom: parse_levels(&iso_entry.text()),
+                line_width: width_spin.value(),
+                line_color: [LineColor::Auto, LineColor::Black, LineColor::White][line_dd.selected().min(2) as usize],
+                level_labels: check_values.is_active(),
+                atoms: check_atoms.is_active(),
+                names: [AtomNames::None, AtomNames::Element, AtomNames::Numbered][names_dd.selected().min(2) as usize],
+                tolerance: tol_spin.value(),
+            };
             s.recompute();
-
-            if let Some(slice) = &s.cached_slice {
-                let plane_str = if s.use_hkl {
-                    format!("({} {} {})", s.hkl[0], s.hkl[1], s.hkl[2])
-                } else {
-                    match s.plane {
-                        SlicePlane::XY => "XY".into(),
-                        SlicePlane::XZ => "XZ".into(),
-                        SlicePlane::YZ => "YZ".into(),
-                    }
-                };
-                let unit_str = match s.chgcar_a.as_ref().map(|a| a.quantity).unwrap_or_default() {
-                    Quantity::Density if !s.normalize => "e",
-                    q => q.unit(),
-                };
-                status.set_text(&format!(
-                    "{} | [{:.3e} … {:.3e}] {} | {} isolines | {} atoms",
-                    plane_str,
-                    slice.data_min,
-                    slice.data_max,
-                    unit_str,
-                    s.cached_isolines.len(),
-                    s.cached_atoms.len(),
-                ));
-            } else {
-                let refused = match (&s.chgcar_a, &s.chgcar_b) {
-                    (Some(a), Some(b)) if s.difference_mode => chgcar::difference_refused(a, b),
-                    _ => None,
-                };
-                status.set_text(&refused.map_or("No data — load a CHGCAR first.".into(), |why| format!("No difference: {why}.")));
+            if let (Err(e), true) = (&plane, s.chgcar_a.is_some()) {
+                s.slice = Some(Err(e.clone()));
             }
+            status.set_text(&slice_status(&s));
             da.queue_draw();
         });
     }
@@ -2093,174 +1317,88 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             let b = btn_update.clone();
             Rc::new(move || b.emit_clicked())
         };
-        let on_active = |c: &CheckButton| {
+        for c in [&radio_total, &radio_up, &radio_down, &radio_mag] {
             let apply = apply.clone();
             c.connect_toggled(move |c| {
                 if c.is_active() {
                     apply();
                 }
             });
-        };
-        for c in [&radio_frac, &radio_hkl, &radio_total, &radio_up, &radio_down, &radio_mag, &radio_linear, &radio_log] {
-            on_active(c);
         }
-        for c in [&check_normalize, &check_atoms] {
+        for c in [&check_normalize, &check_atoms, &check_map, &check_values] {
             let apply = apply.clone();
             c.connect_toggled(move |_| apply());
         }
-        for s in [&spin_h, &spin_k, &spin_l] {
+        for s in [&spin_h, &spin_k, &spin_l, &width_spin, &tol_spin] {
             let apply = apply.clone();
             s.connect_value_changed(move |_| apply());
         }
-        for c in [&plane_combo, &cmap_combo] {
+        for d in [&plane_dd, &area_dd, &cmap_dd, &scale_dd, &spacing_dd, &line_dd, &names_dd] {
             let apply = apply.clone();
-            c.connect_changed(move |_| apply());
+            d.connect_selected_notify(move |_| apply());
+        }
+        for a in [&pos_adj, &adj_iso] {
+            let apply = apply.clone();
+            a.connect_value_changed(move |_| apply());
+        }
+        for e in [&iso_entry, &min_entry, &max_entry, &atoms_entry] {
+            let apply = apply.clone();
+            e.connect_changed(move |_| apply());
         }
         {
-            let apply = apply.clone();
-            iso_entry.connect_changed(move |_| apply());
-        }
-        // Difference mode needs the second file: apply when it is there (or
-        // when switching back), otherwise say what is missing.
-        {
-            let (apply, st, status) = (apply.clone(), state.clone(), status_label.clone());
-            check_diff.connect_toggled(move |c| {
-                if !c.is_active() || st.borrow().chgcar_b.is_some() {
-                    apply();
-                } else {
-                    status.set_text("Load the secondary CHGCAR to show ρ_A − ρ_B.");
-                }
-            });
-        }
-    }
-
-    // Export PNG / PDF
-    {
-        let st = state.clone();
-        let app_st = app_state.clone();
-        btn_export.connect_clicked(move |btn| {
-            let s = st.borrow();
-            if s.cached_slice.is_none() {
-                return;
-            }
-            let slice = s.cached_slice.clone().unwrap();
-            let isolines = s.cached_isolines.clone();
-            let atoms = s.cached_atoms.clone();
-            let colormap = s.colormap;
-            let clip_cell = s.show_3d_cell;
-            drop(s);
-
-            // Read export settings live from app config (picks up preference changes)
-            let export_cfg = app_st
-                .as_ref()
-                .map(|s| s.borrow().config.export_plot.clone())
-                .unwrap_or_default();
-            let export_scheme = app_st
-                .as_ref()
-                .map(|s| s.borrow().config.color_scheme)
-                .unwrap_or_default();
-
-            // The figure's size is the plot style's, as for every other plot.
-            let spec = app_st.as_ref().map(|s| s.borrow().config.plot_style.clone()).unwrap_or_default();
-            let style = crate::ui::dos_window::load_style(&spec);
-
-            let native = FileChooserNative::new(
-                Some("Export PNG / PDF"),
-                btn.root()
-                    .and_then(|r| r.downcast::<gtk4::Window>().ok())
-                    .as_ref(),
-                FileChooserAction::Save,
-                Some("Save"),
-                Some("Cancel"),
-            );
-            let f_png = gtk4::FileFilter::new();
-            f_png.set_name(Some("PNG Image (*.png)"));
-            f_png.add_pattern("*.png");
-            native.add_filter(&f_png);
-            let f_pdf = gtk4::FileFilter::new();
-            f_pdf.set_name(Some("PDF Document (*.pdf)"));
-            f_pdf.add_pattern("*.pdf");
-            native.add_filter(&f_pdf);
-            native.set_current_name("charge_density.png");
-
-            native.connect_response(move |d, resp| {
-                if resp == ResponseType::Accept {
-                    if let Some(path) = d.file().and_then(|f| f.path()) {
-                        let (size, dpi) = (style.size_pt(), style.savefig_dpi.max(300.0));
-                        match export_slice(&path, size, dpi, &slice, &isolines, &atoms, colormap, &export_cfg, clip_cell, export_scheme) {
-                            Ok(()) => crate::utils::console::log_info(&format!("Saved {}", path.display())),
-                            Err(e) => crate::utils::console::log_error(&format!("Could not save {}: {e}", path.display())),
-                        }
+            let (apply, st, app_st) = (apply.clone(), state.clone(), app_state.clone());
+            style_dd.connect_selected_notify(move |d| {
+                let Some(spec) = style_specs.get(d.selected() as usize) else { return };
+                if let Some(app) = &app_st {
+                    let mut app = app.borrow_mut();
+                    if app.config.plot_style != *spec {
+                        app.config.plot_style = spec.clone();
+                        app.save_config();
                     }
                 }
+                {
+                    let mut s = st.borrow_mut();
+                    s.style = load_style(spec);
+                    s.style_spec = spec.clone();
+                }
+                apply();
             });
-            crate::utils::file_chooser::show(&native);
-        });
+        }
+        check_diff.connect_toggled(move |_| apply());
     }
 
-    // ── Export raw slice data as NumPy .npy (+ .json sidecar) ──
-    {
+    // Save the figure, its script or its data.
+    for (button, title, ext) in [
+        (&btn_export, "Save Figure", "pdf"),
+        (&btn_script, "Save Matplotlib Script (its data are written beside it)", "py"),
+        (&btn_export_data, "Export Data (NumPy .npy)", "npy"),
+    ] {
         let st = state.clone();
-        btn_export_data.connect_clicked(move |btn| {
-            let s = st.borrow();
-            let slice = match &s.cached_slice {
-                Some(sl) => sl.clone(),
-                None => return,
+        button.connect_clicked(move |btn| {
+            let (stem, dir) = {
+                let s = st.borrow();
+                if s.shown().is_none() {
+                    return;
+                }
+                let path = s.path_a.clone().unwrap_or_default();
+                let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "density".into());
+                (stem, path.parent().map(std::path::Path::to_path_buf))
             };
-            let (quantity, spin) = s.chgcar_a.as_ref().map_or((Quantity::Density, false), |a| (a.quantity, a.spin_polarized));
-            let what = s.channel.title(quantity, spin);
-            let unit = match quantity {
-                Quantity::Density if !s.normalize => "e",
-                q => q.unit(),
-            };
-            drop(s);
-
-            let native = FileChooserNative::new(
-                Some("Export Data (NumPy .npy)"),
-                btn.root()
-                    .and_then(|r| r.downcast::<gtk4::Window>().ok())
-                    .as_ref(),
-                FileChooserAction::Save,
-                Some("Save"),
-                Some("Cancel"),
-            );
-            let f_npy = gtk4::FileFilter::new();
-            f_npy.set_name(Some("NumPy Array (*.npy)"));
-            f_npy.add_pattern("*.npy");
-            native.add_filter(&f_npy);
-            native.set_current_name("charge_density.npy");
-
-            let what = what.clone();
+            let window = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let native = FileChooserNative::new(Some(title), window.as_ref(), FileChooserAction::Save, Some("Save"), Some("Cancel"));
+            native.set_current_name(&format!("{stem}_slice.{ext}"));
+            let st = st.clone();
             native.connect_response(move |d, resp| {
                 if resp != ResponseType::Accept {
                     return;
                 }
-                let Some(mut path) = d.file().and_then(|f| f.path()) else {
-                    return;
-                };
-                if path.extension().and_then(|e| e.to_str()) != Some("npy") {
-                    path.set_extension("npy");
-                }
-                match write_npy_2d(&path, &slice.data, slice.n_rows, slice.n_cols) {
-                    Ok(()) => {
-                        let meta_path = path.with_extension("json");
-                        let _ = write_slice_metadata(&meta_path, &slice, &what, unit);
-                        crate::utils::console::log_info(&format!(
-                            "Exported data: {} ({}×{}) + {}",
-                            path.display(),
-                            slice.n_rows,
-                            slice.n_cols,
-                            meta_path.display(),
-                        ));
-                    }
-                    Err(e) => {
-                        crate::utils::console::log_error(&format!(
-                            "Failed to export .npy: {e}"
-                        ));
-                    }
+                let Some(path) = d.file().and_then(|f| f.path()) else { return };
+                match save_slice(&st.borrow(), &path, ext) {
+                    Ok(()) => console::log_info(&format!("Saved {}", path.display())),
+                    Err(e) => console::log_error(&format!("Could not save {}: {e}", path.display())),
                 }
             });
-            crate::utils::file_chooser::show(&native);
+            crate::utils::file_chooser::show_in(&native, dir.as_deref());
         });
     }
 
@@ -2306,6 +1444,39 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         match volumetric::parse_with_meta(&path.to_string_lossy()) {
             Ok(loaded) => inject_primary(loaded, path.to_path_buf()),
             Err(e) => crate::utils::console::log_error(&format!("Could not read {}: {e}", path.display())),
+        }
+        if let Some(out) = std::env::var_os("CVIEW_CD_SNAPSHOT") {
+            let view = std::env::var("CVIEW_CD_VIEW").unwrap_or_default();
+            let option = |key: &str| view.split(';').find_map(|p| Some(p.strip_prefix(key)?.trim_start_matches('=').to_string()));
+            if let Some(v) = option("hkl") {
+                let h: Vec<f64> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+                for (w, v) in [&spin_h, &spin_k, &spin_l].into_iter().zip(h) {
+                    w.set_value(v);
+                }
+                plane_dd.set_selected(3);
+            }
+            if let Some(v) = option("atoms") {
+                atoms_entry.set_text(&v);
+                plane_dd.set_selected(4);
+            }
+            for (key, d) in [("face", &plane_dd), ("area", &area_dd), ("scale", &scale_dd), ("spacing", &spacing_dd), ("names", &names_dd)] {
+                if let Some(k) = option(key).and_then(|v| v.parse().ok()) {
+                    d.set_selected(k);
+                }
+            }
+            if let Some(v) = option("at").and_then(|v| v.parse().ok()) {
+                pos_adj.set_value(v);
+            }
+            if let Some(v) = option("levels").and_then(|v| v.parse().ok()) {
+                adj_iso.set_value(v);
+            }
+            check_values.set_active(option("values").is_some());
+            check_map.set_active(option("nomap").is_none());
+            check_3d_cell.set_active(option("inset").is_some());
+            if option("mag").is_some() {
+                radio_mag.set_active(true);
+            }
+            snapshot_when_drawn(&root, &state, out.into());
         }
         if let Some(out) = std::env::var_os("CVIEW_CD_FIGURE") {
             stack.set_visible_child_name("iso3d");
@@ -2364,55 +1535,196 @@ pub fn chgcar_chooser(parent: Option<&gtk4::Window>) -> FileChooserNative {
     native
 }
 
-fn parse_thresholds(text: &glib::GString) -> Vec<f64> {
-    let s = text.as_str();
-    if s.trim().is_empty() {
-        return Vec::new();
+/// Debugging aid: `CVIEW_CD_SNAPSHOT=out.png [CVIEW_CD_VIEW="hkl=1,1,0;at=0.5;values"]
+/// cview CHGCAR` opens this page on the file, saves the whole window, and the
+/// slice as Save Figure (`out.fig.pdf`) and Matplotlib Script (`out.fig.py`)
+/// write it, and quits. The view sets controls: face (0-4, entry of Plane),
+/// hkl, atoms, at, area, scale, spacing, names (menu entries from 0), levels,
+/// values, nomap, mag, inset.
+fn snapshot_when_drawn(root: &Box, state: &Rc<RefCell<ChargeDensityState>>, out: std::path::PathBuf) {
+    let (root, state) = (root.downgrade(), state.clone());
+    let mut waited = 0;
+    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+        waited += 1;
+        if waited < 5 {
+            return gtk4::glib::ControlFlow::Continue;
+        }
+        if let Some(w) = root.upgrade().and_then(|r| r.root()).and_then(|r| r.downcast::<gtk4::Window>().ok()) {
+            let s = state.borrow();
+            let saved = crate::ui::trajectory_player::save_window_png(&w, &out)
+                .and_then(|_| save_slice(&s, &out.with_extension("fig.pdf"), "pdf"))
+                .and_then(|_| save_slice(&s, &out.with_extension("fig.png"), "png"))
+                .and_then(|_| save_slice(&s, &out.with_extension("fig.py"), "py"))
+                .and_then(|_| save_slice(&s, &out.with_extension("fig.npy"), "npy"));
+            match saved {
+                Ok(()) => console::log_info(&format!("Saved {}", out.display())),
+                Err(e) => console::log_error(&format!("Could not save {}: {e}", out.display())),
+            }
+        }
+        if let Some(app) = gtk4::gio::Application::default() {
+            app.quit();
+        }
+        gtk4::glib::ControlFlow::Break
+    });
+}
+
+const PLANE_ATOMS_HELP: &str = "Three atoms by number, from 1 in the file's order, e.g. a metal and two of its neighbours: the plane goes \
+     through them, with the line from the first to the second level. Element and number under Names shows the numbers";
+
+/// The three atoms typed for a plane through them (of `n` in the file).
+fn plane_atoms(text: &str, n: usize) -> Result<[usize; 3], String> {
+    let ids: Vec<usize> = text
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.trim_start_matches(|c: char| c.is_alphabetic()).parse::<usize>().map_err(|_| format!("'{t}' is not an atom's number")))
+        .collect::<Result<_, _>>()?;
+    match ids.as_slice() {
+        [a, b, c] => match ids.iter().find(|i| **i == 0 || **i > n) {
+            Some(i) => Err(format!("there is no atom {i}: they are numbered 1 to {n}")),
+            None => Ok([a - 1, b - 1, c - 1]),
+        },
+        _ => Err("Type the numbers of three atoms under Atoms, e.g. 1, 4, 5.".into()),
     }
-    s.split(',')
-        .filter_map(|t| t.trim().parse::<f64>().ok())
-        .collect()
+}
+
+/// The number typed, None when there is none (then the entry is marked,
+/// unless it is empty).
+fn number(e: &gtk4::Entry) -> Option<f64> {
+    let text = e.text().trim().replace('\u{2212}', "-");
+    let v = text.parse::<f64>().ok().filter(|v| v.is_finite());
+    if v.is_none() && !text.is_empty() {
+        e.add_css_class("error");
+    } else {
+        e.remove_css_class("error");
+    }
+    v
+}
+
+fn parse_levels(text: &str) -> Vec<f64> {
+    text.split([',', ';']).filter_map(|t| t.trim().replace('\u{2212}', "-").parse::<f64>().ok()).filter(|v| v.is_finite()).collect()
+}
+
+/// The unit of the values shown.
+fn channel_unit(q: Quantity, channel: DensityChannel, normalize: bool) -> &'static str {
+    match (q, channel, normalize) {
+        (Quantity::Density, DensityChannel::Magnetization, true) => "\u{3bc}B/\u{c5}\u{b3}",
+        (Quantity::Density, DensityChannel::Magnetization, false) => "\u{3bc}B",
+        (Quantity::Density, _, false) => "e",
+        _ => q.unit(),
+    }
+}
+
+/// One line about the slice shown.
+fn slice_status(s: &ChargeDensityState) -> String {
+    let Some(a) = &s.chgcar_a else { return "No volumetric file loaded.".into() };
+    let file = format!("Grid {}\u{d7}{}\u{d7}{}, {} atoms", a.grid[0], a.grid[1], a.grid[2], a.atoms.len());
+    match &s.slice {
+        Some(Ok(slice)) => {
+            let unit = channel_unit(a.quantity, s.channel, s.normalize);
+            let n = slice.plot.contours.as_ref().map_or(0, |c| c.levels.len());
+            format!("{file}  |  in view {:.4} \u{2026} {:.4} {unit}  |  {n} contours, {} atoms", slice.extremes.0, slice.extremes.1, slice.plot.atoms.len())
+        }
+        Some(Err(e)) => format!("{file}  |  {e}"),
+        None => file,
+    }
+}
+
+/// Write the slice as `ext`: "py" its matplotlib script, "npy" its data,
+/// else the figure in the format of the path's own extension.
+fn save_slice(s: &ChargeDensityState, path: &std::path::Path, ext: &str) -> Result<(), String> {
+    let slice = s.shown().ok_or("there is no slice")?;
+    let panels = std::slice::from_ref(&slice.plot);
+    // A map needs more than matplotlib's default 100 dpi to print well.
+    let mut style = s.style.clone();
+    style.savefig_dpi = style.savefig_dpi.max(300.0);
+    match ext {
+        "py" => plot::script_row(panels, &[], &style, &s.style_spec).write(path).map(|_| ()).map_err(|e| e.to_string()),
+        "npy" => {
+            let path = path.with_extension("npy");
+            write_npy(&path, slice).map_err(|e| e.to_string())?;
+            let a = s.chgcar_a.as_ref().ok_or("there is no file")?;
+            let about = slice_metadata(slice, &s.channel.title(a.quantity, a.spin_polarized), channel_unit(a.quantity, s.channel, s.normalize));
+            let text = serde_json::to_string_pretty(&about).map_err(|e| e.to_string())?;
+            std::fs::write(path.with_extension("json"), text + "\n").map_err(|e| e.to_string())
+        }
+        _ => plot::save_row(path, panels, &[], &style),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::chgcar::ChgcarAtom;
 
-    #[test]
-    fn ticks_are_round_and_named_to_their_step() {
-        assert_eq!(tick_texts(&round_ticks(-2.8, 5.6, 6.0)), ["\u{2212}2", "0", "2", "4"]);
-        assert_eq!(tick_texts(&round_ticks(0.0, 1.0, 5.0)), ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"]);
-        assert_eq!(tick_texts(&round_ticks(0.0, 2.1e-5, 3.0)), ["0", "1e\u{2212}5", "2e\u{2212}5"]);
-        assert!(round_ticks(1.0, 1.0, 5.0).is_empty() && round_ticks(f64::NAN, 1.0, 5.0).is_empty());
+    fn state() -> ChargeDensityState {
+        let n = [12, 10, 8];
+        let atoms = vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.5, 0.5]];
+        let a = ChgcarData {
+            lattice: [[4.0, 0.0, 0.0], [-2.0, 3.4641, 0.0], [0.0, 0.0, 6.0]],
+            grid: n,
+            quantity: Quantity::Density,
+            charge_total: (0..n[0] * n[1] * n[2]).map(|k| 80.0 + (k % 12) as f64).collect(),
+            charge_mag: None,
+            spin_polarized: false,
+            atoms: atoms.into_iter().map(|f| ChgcarAtom { element: "Ti".into(), frac_coords: f }).collect(),
+            species: vec!["Ti".into()],
+        };
+        ChargeDensityState { chgcar_a: Some(a), ..Default::default() }
     }
 
-    /// The page is cut to the slice: both ways the plot fills it but for the
-    /// labels, and it stays within the style's size.
     #[test]
-    fn a_figure_has_no_empty_bands() {
-        let ps = PlotStyle::export_default();
-        for edges in [[(5.0, 0.0), (0.0, 5.0)], [(3.0, 0.0), (0.0, 20.0)], [(20.0, 0.0), (-3.0, 5.0)]] {
-            let slice = DensitySlice {
-                data: vec![vec![0.0, 1.0]; 2],
-                n_rows: 2,
-                n_cols: 2,
-                data_min: 0.0,
-                data_max: 1.0,
-                plane: SlicePlane::XY,
-                position: 0.0,
-                x_label: "a".into(),
-                y_label: "b".into(),
-                x_extent_ang: 1.0,
-                y_extent_ang: 1.0,
-                plane_annotation: String::new(),
-                cell_boundary_uv: Vec::new(),
-                edges,
-                value_label: String::new(),
-            };
-            let (w, h) = PlotLayout::page((460.8, 345.6), &ps, &slice);
-            assert!(w <= 460.8 && h <= 345.6);
-            let ly = PlotLayout::compute(w, h, &ps, &slice);
-            assert!(ly.spare.0 < 12.0 && ly.spare.1 < 12.0, "{edges:?}: {:?} left over", ly.spare);
+    fn typed_atoms_and_levels() {
+        assert_eq!(plane_atoms("1, 4 5", 9), Ok([0, 3, 4]));
+        assert_eq!(plane_atoms("Ti1;O4;O5", 9), Ok([0, 3, 4]));
+        assert!(plane_atoms("1, 2", 9).is_err() && plane_atoms("1,2,x", 9).is_err());
+        assert!(plane_atoms("1, 2, 12", 9).unwrap_err().contains("no atom 12"));
+        assert_eq!(parse_levels("0.1, \u{2212}2;3e-2, x"), vec![0.1, -2.0, 0.03]);
+    }
+
+    #[test]
+    fn a_slice_follows_its_controls_and_says_what_is_wrong() {
+        let mut s = state();
+        s.recompute();
+        let first = s.shown().unwrap().range;
+        // The values are read once, and again when the channel changes.
+        let field = s.field.as_ref().unwrap().1.clone();
+        s.view.plane = Plane::Hkl { hkl: [1, 0, 1], offset: 0.3 };
+        s.recompute();
+        assert!(Rc::ptr_eq(&field, &s.field.as_ref().unwrap().1));
+        assert_eq!(s.shown().unwrap().range, first, "the colours stay when the plane moves");
+        s.normalize = false;
+        s.recompute();
+        assert!(!Rc::ptr_eq(&field, &s.field.as_ref().unwrap().1));
+        s.channel = DensityChannel::SpinUp;
+        s.recompute();
+        assert!(s.shown().is_none() && slice_status(&s).contains("no spin channels"));
+        s.channel = DensityChannel::Total;
+        s.difference_mode = true;
+        s.recompute();
+        assert!(slice_status(&s).contains("secondary file"));
+    }
+
+    #[test]
+    fn exported_data_say_where_they_are() {
+        let mut s = state();
+        s.view.plane = Plane::Axis { plane: SlicePlane::XY, position: 0.25 };
+        s.recompute();
+        let path = std::env::temp_dir().join(format!("cview_slice_{}.npy", std::process::id()));
+        save_slice(&s, &path, "npy").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let about: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path.with_extension("json")).unwrap()).unwrap();
+        for p in [path.clone(), path.with_extension("json")] {
+            std::fs::remove_file(p).unwrap();
         }
+        let header = u16::from_le_bytes([bytes[8], bytes[9]]) as usize + 10;
+        assert_eq!(header % 64, 0);
+        let (ny, nx) = (about["shape"][0].as_u64().unwrap() as usize, about["shape"][1].as_u64().unwrap() as usize);
+        assert_eq!(bytes.len(), header + 8 * nx * ny);
+        // The last row is y = 0; its middle is (a/2, 0) + the outline's overhang.
+        let slice = s.shown().unwrap();
+        let at = |r: usize, c: usize| f64::from_le_bytes(bytes[header + 8 * (r * nx + c)..][..8].try_into().unwrap());
+        assert_eq!(at(ny - 1, nx / 2), slice.samples.z[nx / 2]);
+        assert_eq!(about["origin_cartesian_ang"][2].as_f64(), Some(1.5));
+        assert_eq!(about["unit"], "e/\u{c5}\u{b3}");
     }
 }
