@@ -126,7 +126,8 @@ mod tests {
         assert!(r.is_err());
         let text = seen.lock().unwrap().clone();
         assert!(text.contains("zoom 3 went wrong"), "{text}");
-        assert!(text.contains("src/utils/crash.rs:"), "{text}");
+        // Windows writes the path with backslashes.
+        assert!(text.replace('\\', "/").contains("src/utils/crash.rs:"), "{text}");
         assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
     }
 }
