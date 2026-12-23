@@ -16,6 +16,22 @@
   The font sizes and line width for slices in Preferences are gone: the plot
   style sets them.
 
+- **All plots are ready for a paper as they come out** (DOS, bands, spectral
+  functions, XRD, density slices), in any matplotlib style:
+  - fat bands are smooth ribbons whose width is the weight, instead of dots;
+    where a band has two characters both show;
+  - the legend moves above the axes where it would cover a curve; margins fit
+    the labels, and labels fit the page;
+  - each DOS curve has a light fill, the total stands behind the others, the
+    axis starts at zero, and empty energies are left out;
+  - the colours of a spectral function start at its background, and E_F is
+    white on dark maps;
+  - k-path corners are light guide lines, symbols (*E*, *k*, *ρ*) are italic,
+    and the strongest XRD peak always keeps its (h k l).
+
+  Matplotlib scripts draw the same. Their fat-band data file is now
+  `name.ribbon.csv` (it was `name.scatter.csv`).
+
 - **Local potential and ELF:** the Charge Density window reads VASP `LOCPOT`
   (in eV) and `ELFCAR`, with spin up, spin down, their average and
   difference. Before, both were divided by the cell volume and their second

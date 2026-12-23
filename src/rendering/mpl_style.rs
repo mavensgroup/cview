@@ -28,11 +28,6 @@ const DEFAULTS: &str = "
 figure.figsize: 6.4, 4.8
 figure.dpi: 100
 figure.facecolor: white
-figure.subplot.left: 0.125
-figure.subplot.right: 0.9
-figure.subplot.bottom: 0.11
-figure.subplot.top: 0.88
-figure.subplot.wspace: 0.2
 figure.constrained_layout.use: False
 figure.constrained_layout.wspace: 0.02
 figure.constrained_layout.w_pad: 0.04167
@@ -47,6 +42,7 @@ font.monospace: DejaVu Sans Mono, Bitstream Vera Sans Mono, Computer Modern Type
 text.color: black
 lines.linewidth: 1.5
 lines.solid_capstyle: projecting
+lines.dash_capstyle: butt
 lines.dashed_pattern: 3.7, 1.6
 lines.scale_dashes: True
 axes.facecolor: white
@@ -112,8 +108,8 @@ legend.borderpad: 0.4
 legend.labelspacing: 0.5
 legend.handlelength: 2.0
 legend.handleheight: 0.7
-legend.markerscale: 1.0
 legend.handletextpad: 0.8
+legend.columnspacing: 2.0
 legend.borderaxespad: 0.5
 patch.linewidth: 1.0
 ";
@@ -376,9 +372,8 @@ pub struct Legend {
     pub labelspacing: f64,
     pub handlelength: f64,
     pub handleheight: f64,
-    /// Legend marker size relative to the plot's (`legend.markerscale`).
-    pub markerscale: f64,
     pub handletextpad: f64,
+    pub columnspacing: f64,
     pub borderaxespad: f64,
     /// `patch.linewidth`: the frame's line width.
     pub frame_linewidth: f64,
@@ -392,18 +387,13 @@ pub struct Style {
     pub dpi: f64,
     pub savefig_dpi: f64,
     pub figure_facecolor: Rgba,
-    /// `figure.constrained_layout.use` or `savefig.bbox: tight`: fit the
-    /// axes to the labels instead of the `figure.subplot.*` fractions.
-    pub fit_layout: bool,
+    /// Space between the page's edge and what is on it, pt.
     pub fit_pad: f64,
-    pub subplot: (f64, f64, f64, f64),
-    /// Gap between panels in a row: `figure.subplot.wspace` (a fraction of
-    /// the mean axes width), or with constrained layout its `wspace` (a
-    /// fraction of the figure width) and `w_pad` (pt, each side).
-    pub subplot_wspace: f64,
-    /// `figure.constrained_layout.use` (as opposed to only a tight bbox,
-    /// which crops the figure but keeps the subplot spacing).
+    /// `figure.constrained_layout.use`. CView always fits the axes to their
+    /// labels as that does; a script asks for it when the style does not.
     pub constrained: bool,
+    /// Between panels in a row (constrained layout's `wspace`, a fraction of
+    /// the figure width, and `w_pad`, pt, each side).
     pub cl_wspace: f64,
     pub cl_wpad: f64,
     /// Axes title (`axes.titlesize`, `axes.titlepad`, `axes.titlecolor`).
@@ -416,7 +406,8 @@ pub struct Style {
     pub line_width: f64,
     /// `contour.linewidth`, else half of `lines.linewidth`.
     pub contour_width: f64,
-    pub round_caps: bool,
+    /// `lines.solid_capstyle` and `lines.dash_capstyle`.
+    pub caps: [cairo::LineCap; 2],
     /// `lines.dashed_pattern`, and whether it scales with the line width.
     pub dash_pattern: Vec<f64>,
     pub scale_dashes: bool,
@@ -435,7 +426,11 @@ pub struct Style {
     pub label_pad: f64,
     pub xtick: Ticks,
     pub ytick: Ticks,
+    /// `axes.prop_cycle`, less the colours that cannot be told from
+    /// `text.color`, which totals and reference lines take.
     pub cycle: Vec<Rgba>,
+    /// The place of each of `cycle` in the style's own (`C0`, `C1` …).
+    pub cycle_places: Vec<usize>,
     pub legend: Legend,
     /// `image.cmap`: the colour map of heatmaps that name none.
     pub cmap: String,
@@ -648,25 +643,28 @@ impl Style {
             "inherit" | "" => c("axes.edgecolor", black),
             v => color_or(v, (0.8, 0.8, 0.8, 1.0)),
         };
-        let subplot = (
-            f("figure.subplot.left", 0.125),
-            f("figure.subplot.right", 0.9),
-            f("figure.subplot.bottom", 0.11),
-            f("figure.subplot.top", 0.88),
-        );
+        let whole = cycle(s("axes.prop_cycle")).unwrap_or_else(|| TAB10.iter().filter_map(|h| hex(h)).collect());
+        let apart = |c: &Rgba| (c.0 - text_color.0).hypot(c.1 - text_color.1).hypot(c.2 - text_color.2) > 0.2;
+        let mut cycle_places: Vec<usize> = (0..whole.len()).filter(|&i| apart(&whole[i])).collect();
+        if cycle_places.is_empty() {
+            cycle_places = (0..whole.len()).collect();
+        }
         let tight = s("savefig.bbox").trim() == "tight";
+        let cl_wpad = f("figure.constrained_layout.w_pad", 0.04167) * 72.0;
+        let cap = |k: &str| match s(k).trim() {
+            "round" => cairo::LineCap::Round,
+            "projecting" => cairo::LineCap::Square,
+            _ => cairo::LineCap::Butt,
+        };
         Style {
             figsize,
             dpi,
             savefig_dpi,
             figure_facecolor: c("figure.facecolor", (1.0, 1.0, 1.0, 1.0)),
-            fit_layout: b("figure.constrained_layout.use") || tight,
-            fit_pad: if tight { f("savefig.pad_inches", 0.1) * 72.0 } else { 3.0 },
-            subplot,
-            subplot_wspace: f("figure.subplot.wspace", 0.2),
+            fit_pad: if tight { f("savefig.pad_inches", 0.1) * 72.0 } else { cl_wpad },
             constrained: b("figure.constrained_layout.use"),
             cl_wspace: f("figure.constrained_layout.wspace", 0.02),
-            cl_wpad: f("figure.constrained_layout.w_pad", 0.04167) * 72.0,
+            cl_wpad,
             title_size: font_size_rc(s("axes.titlesize"), font_size),
             title_pad: f("axes.titlepad", 6.0),
             title_color: match s("axes.titlecolor").trim() {
@@ -678,7 +676,7 @@ impl Style {
             text_color,
             line_width,
             contour_width,
-            round_caps: s("lines.solid_capstyle").trim() == "round",
+            caps: [cap("lines.solid_capstyle"), cap("lines.dash_capstyle")],
             dash_pattern: if dash.len() >= 2 { dash } else { vec![3.7, 1.6] },
             scale_dashes,
             axes_facecolor,
@@ -700,7 +698,8 @@ impl Style {
             label_pad: f("axes.labelpad", 4.0),
             xtick: ticks("x"),
             ytick: ticks("y"),
-            cycle: cycle(s("axes.prop_cycle")).unwrap_or_else(|| TAB10.iter().filter_map(|h| hex(h)).collect()),
+            cycle: cycle_places.iter().map(|&i| whole[i]).collect(),
+            cycle_places,
             cmap: match s("image.cmap").trim().trim_matches(['\'', '"']) {
                 "" => "viridis".to_string(),
                 c => c.to_string(),
@@ -718,8 +717,8 @@ impl Style {
                 labelspacing: f("legend.labelspacing", 0.5),
                 handlelength: f("legend.handlelength", 2.0),
                 handleheight: f("legend.handleheight", 0.7),
-                markerscale: f("legend.markerscale", 1.0),
                 handletextpad: f("legend.handletextpad", 0.8),
+                columnspacing: f("legend.columnspacing", 2.0),
                 borderaxespad: f("legend.borderaxespad", 0.5),
                 frame_linewidth: f("patch.linewidth", 1.0),
             },
@@ -731,6 +730,11 @@ impl Style {
     /// The dashed pattern for a line `lw` pt wide.
     pub fn dashes(&self, lw: f64) -> Vec<f64> {
         self.dash_pattern.iter().map(|x| if self.scale_dashes { x * lw } else { *x }).collect()
+    }
+
+    /// How a line ends (each dash of a dashed one).
+    pub fn line_cap(&self, dashed: bool) -> cairo::LineCap {
+        self.caps[usize::from(dashed)]
     }
 
     /// Figure size in pt.
@@ -767,8 +771,9 @@ pub fn set_color(cr: &cairo::Context, c: Rgba) {
 }
 
 /// Text in the style's font, `size` pt (1 cairo unit = 1 pt). `text` is
-/// plain text in which `<sub>…</sub>` marks a subscript (and `&lt;`,
-/// `&gt;`, `&amp;` stand for themselves; see [`escape`]). Subscripts get an
+/// plain text in which `<sub>…</sub>` marks a subscript and `<i>…</i>` an
+/// italic symbol (not nested; `&lt;`, `&gt;`, `&amp;` stand for the
+/// characters, see [`escape`]). Subscripts get an
 /// absolute size and rise: Pango's own `<sub>` markup scales wrongly once
 /// the cairo context is scaled (PNG export at a high dpi).
 pub fn layout(cr: &cairo::Context, text: &str, family: &str, size: f64) -> pango::Layout {
@@ -791,22 +796,27 @@ pub fn layout(cr: &cairo::Context, text: &str, family: &str, size: f64) -> pango
     // (start, end, rise as a fraction of the size): subscripts down,
     // superscripts up, both at 70 %.
     let mut subs: Vec<(u32, u32, f64)> = Vec::new();
+    let mut italic: Vec<(u32, u32)> = Vec::new();
     let mut rest = text;
     loop {
-        let next = ["<sub>", "<sup>"].iter().filter_map(|t| rest.find(t).map(|i| (i, *t))).min();
+        let next = ["<sub>", "<sup>", "<i>"].iter().filter_map(|t| rest.find(t).map(|i| (i, *t))).min();
         let Some((a, tag)) = next else { break };
         plain.push_str(&unescape(&rest[..a]));
-        let after = &rest[a + 5..];
-        let close = if tag == "<sub>" { "</sub>" } else { "</sup>" };
-        let b = after.find(close).unwrap_or(after.len());
+        let after = &rest[a + tag.len()..];
+        let close = format!("</{}", &tag[1..]);
+        let b = after.find(&close).unwrap_or(after.len());
         let start = plain.len() as u32;
         plain.push_str(&unescape(&after[..b]));
-        subs.push((start, plain.len() as u32, if tag == "<sub>" { -0.2 } else { 0.4 }));
-        rest = after.get(b + 6..).unwrap_or("");
+        let end = plain.len() as u32;
+        match tag {
+            "<i>" => italic.push((start, end)),
+            _ => subs.push((start, end, if tag == "<sub>" { -0.2 } else { 0.4 })),
+        }
+        rest = after.get(b + close.len()..).unwrap_or("");
     }
     plain.push_str(&unescape(rest));
     l.set_text(&plain);
-    if !subs.is_empty() {
+    if !subs.is_empty() || !italic.is_empty() {
         let attrs = pango::AttrList::new();
         let k = pango::SCALE as f64;
         for (a, b, lift) in subs {
@@ -818,6 +828,12 @@ pub fn layout(cr: &cairo::Context, text: &str, family: &str, size: f64) -> pango
             rise.set_start_index(a);
             rise.set_end_index(b);
             attrs.insert(rise);
+        }
+        for (a, b) in italic {
+            let mut slant = pango::AttrInt::new_style(pango::Style::Italic);
+            slant.set_start_index(a);
+            slant.set_end_index(b);
+            attrs.insert(slant);
         }
         l.set_attributes(Some(&attrs));
     }
@@ -1011,6 +1027,31 @@ mod tests {
         assert_eq!((s.line_width, s.contour_width), (3.0, 1.2));
     }
 
+    #[test]
+    fn colours_like_the_text_are_passed_over() {
+        let style = |cycle: &str| {
+            let rc = parse(&format!("{DEFAULTS}\ntext.color: 1A1A1A\naxes.prop_cycle: cycler('color', [{cycle}])\n"));
+            Style::from_rc(&rc.into_iter().collect())
+        };
+        let s = style("'000000', 'ff0000', '0000ff'");
+        assert_eq!((s.cycle.len(), s.series(0), s.cycle_places.clone()), (2, hex("ff0000").unwrap(), vec![1, 2]));
+        assert_eq!(style("'000000'").cycle.len(), 1, "nothing else to take");
+        // None of the built-in styles loses a colour.
+        for spec in ["default", "seaborn-v0_8", "science", "science, nature"] {
+            let s = Style::from_spec(spec).0;
+            assert!(s.cycle_places.iter().enumerate().all(|(i, k)| i == *k), "{spec}");
+        }
+    }
+
+    #[test]
+    fn italics_and_subscripts_are_not_printed_as_tags() {
+        let surface = cairo::RecordingSurface::create(cairo::Content::ColorAlpha, None).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        let l = layout(&cr, "<i>E</i> \u{2212} <i>E</i><sub>F</sub> (a &lt; b)", "DejaVu Sans", 10.0);
+        assert_eq!(l.text(), "E \u{2212} EF (a < b)");
+        assert_eq!(l.attributes().map(|a| a.attributes().len()), Some(4), "two italics; size and rise of F");
+    }
+
     /// Only matplotlib's and SciencePlots' styles come with CView; anyone's
     /// own are found in their stylelib or by path.
     #[test]
@@ -1036,7 +1077,7 @@ mod tests {
         assert_eq!(s.xtick.direction, TickDir::In);
         assert!(s.xtick.minor_visible && s.ytick.opposite && !s.legend.frameon);
         assert!(s.font_family.starts_with("DejaVu Sans, Arial"));
-        assert!(s.fit_layout);
+        assert!((s.fit_pad - 3.6).abs() < 1e-9, "savefig.pad_inches");
         assert_eq!(s.cycle[0], hex("0C5DA5").unwrap());
         let (s, _) = Style::from_spec("science");
         assert!(s.font_family.starts_with("DejaVu Serif"));

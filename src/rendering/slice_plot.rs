@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(s.range.0, -s.range.1);
         let c = s.plot.contours.unwrap();
         assert!(c.levels[0].dashed && !c.levels[1].dashed);
-        assert_eq!((s.plot.colorbar.unwrap().as_str(), s.plot.heatmap.unwrap().cmap.as_str()), ("\u{394}\u{3c1} (e/\u{c5}\u{b3})", "RdBu_r"));
+        assert_eq!((s.plot.colorbar.unwrap().as_str(), s.plot.heatmap.unwrap().cmap.as_str()), ("\u{394}<i>\u{3c1}</i> (e/\u{c5}\u{b3})", "RdBu_r"));
         assert!(make(&SliceView { scale: Scale::Log, ..v }, &about, -0.4).unwrap_err().contains("both signs"));
     }
 

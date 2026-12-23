@@ -54,11 +54,11 @@ pub fn plot(peaks: &[XRDPattern], measured: Option<(&str, &[(f64, f64)])>, s: &X
     }
     lines.push(Line { label: Some("Simulation".into()), ..Line::plain(Rc::new(x), y, Ink::Cycle(0)) });
     Plot {
-        xlabel: "2\u{3b8} (\u{b0})".into(),
+        xlabel: "2<i>\u{3b8}</i> (\u{b0})".into(),
         ylabel: "Intensity (%)".into(),
         xlim: (s.min_2theta, s.max_2theta),
-        // Room for the (h k l) above the strongest peak.
-        ylim: Some((0.0, 125.0)),
+        ylim: Some((0.0, 103.0)),
+        y_ticks_to: Some(100.0),
         lines,
         tags,
         ..Default::default()
@@ -96,5 +96,16 @@ mod tests {
         let p = plot(&peaks, Some(("sample_A", &measured)), &s);
         let py = plot::script(&p, &Style::default(), "default").py;
         assert!(py.contains("ax.legend"), "{py}");
+    }
+
+    #[test]
+    fn the_strongest_peak_keeps_its_label_in_a_small_figure() {
+        let mut st = Style::default();
+        for size in [(6.4, 4.8), (2.25, 1.9)] {
+            st.figsize = size;
+            let py = plot::script(&plot(&[peak(30.0, 100.0, (1, 1, 0)), peak(60.0, 50.0, (2, 0, 0))], None, &XRDSettings::default()), &st, "default").py;
+            assert!(py.contains("(1 1 0)") && py.contains("(2 0 0)"), "{size:?}\n{py}");
+            assert!(py.contains(", 100.0])\n") && !py.contains("120.0"), "ticks stop at 100 %\n{py}");
+        }
     }
 }

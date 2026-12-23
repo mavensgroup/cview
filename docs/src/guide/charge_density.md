@@ -35,7 +35,7 @@ The Slice page cuts a plane through the data and draws it as a figure ready for 
 * Of data with two signs, negative contours are dashed, and the zero line is left out.
 * **Lines → Auto** draws each contour in black or white, whichever shows on the colour below it. **Write values on the lines** labels them where there is room.
 
-**Atoms** within the distance given are shown: filled in the plane (to 0.05 Å), open circles off it.
+**Atoms** within the distance given are shown: filled in the plane (to 0.05 Å), open circles off it. Where their names do not all fit, each name is written once; atoms of one element share a colour.
 
 **Where it cuts** adds a small picture of the cell and the plane beside the figure (drag it to turn it). It is not part of the saved figure.
 

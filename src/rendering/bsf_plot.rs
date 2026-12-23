@@ -53,7 +53,7 @@ impl BsfView {
             show: Show::One(Channel::Total),
             site: None,
             scale: Scale::Log,
-            decades: 3.0,
+            decades: spread(b),
             clip: 1.0,
             cmap: String::new(),
             cmap_signed: String::new(),
@@ -63,15 +63,30 @@ impl BsfView {
     }
 }
 
-pub const Y_LABEL: &str = "E \u{2212} E<sub>F</sub> (eV)";
+/// Decades from the background (the lowest twentieth of the values) to the
+/// highest peak, by halves from 1 to 3: the colours for the bands, not for
+/// the broadening's floor.
+fn spread(b: &Bsf) -> f64 {
+    let mut v: Vec<f64> = b.map(&Channel::Total, None).unwrap_or_default().into_iter().filter(|v| v.is_finite() && *v > 0.0).collect();
+    if v.is_empty() {
+        return 3.0;
+    }
+    v.sort_by(f64::total_cmp);
+    let decades = (v[v.len() - 1] / v[v.len() / 20]).log10();
+    ((2.0 * decades).round() / 2.0).clamp(1.0, 3.0)
+}
+
+pub const Y_LABEL: &str = crate::rendering::dos_plot::X_LABEL;
+
+const A_K_E: &str = "<i>A</i>(<i>k</i>, <i>E</i>)";
 
 /// The colour-bar label of a channel.
 fn quantity(c: &Channel) -> String {
     match c {
-        Channel::Total => "A(k, E)".into(),
-        Channel::Spin(2) => "A<sub>\u{2191}</sub>(k, E)".into(),
-        Channel::Spin(_) => "A<sub>\u{2193}</sub>(k, E)".into(),
-        Channel::Observable(..) => format!("{}-resolved A(k, E)", c.label()),
+        Channel::Total => A_K_E.into(),
+        Channel::Spin(2) => A_K_E.replace("</i>(", "</i><sub>\u{2191}</sub>("),
+        Channel::Spin(_) => A_K_E.replace("</i>(", "</i><sub>\u{2193}</sub>("),
+        Channel::Observable(..) => format!("<i>{}-resolved {A_K_E}", c.label().replacen("<sub>", "</i><sub>", 1)),
     }
 }
 
@@ -119,7 +134,7 @@ pub fn figure(b: &Bsf, v: &BsfView, source: &str) -> (Vec<Plot>, Vec<String>) {
         }
         Grid::Plane { x, y, k1, k2, ka, .. } => {
             let (e1, e2) = plane_edges(*k1, *k2, *ka);
-            (x.clone(), y.clone(), format!("k along {} (2\u{3c0}/a)", direction(e1)), format!("k along {} (2\u{3c0}/a)", direction(e2)), None, false)
+            (x.clone(), y.clone(), format!("<i>k</i> along {} (2\u{3c0}/<i>a</i>)", direction(e1)), format!("<i>k</i> along {} (2\u{3c0}/<i>a</i>)", direction(e2)), None, false)
         }
     };
     let visible_row = |r: usize| match ylim {
@@ -190,7 +205,7 @@ pub fn figure(b: &Bsf, v: &BsfView, source: &str) -> (Vec<Plot>, Vec<String>) {
         .collect();
     let mut titles: Vec<String> = chosen.into_iter().map(|(_, t)| t).collect();
     if let (Grid::Plane { energy, k1, k2, ka, .. }, [t]) = (&b.grid, titles.as_mut_slice()) {
-        *t = format!("E \u{2212} E<sub>F</sub> = {:.3} eV", (energy - v.efermi) * RY_EV);
+        *t = format!("<i>E</i> \u{2212} <i>E</i><sub>F</sub> = {:.3} eV", (energy - v.efermi) * RY_EV);
         // A plane off Γ: where its (0, 0) lies.
         let off = plane_offset(*k1, *k2, *ka);
         if off.iter().any(|c| c.abs() >= 5e-4) {
@@ -294,10 +309,11 @@ mod tests {
         assert_eq!(plots.len(), 1);
         assert!(titles.is_empty());
         let hm = plots[0].heatmap.as_ref().unwrap();
-        // Energies in eV from E_F; the log scale spans 3 decades below the
-        // largest (all sites summed: 3·(12 + 24)).
+        // Energies in eV from E_F; the log scale ends at the largest value
+        // (all sites summed: 3·(12 + 24)) and starts near the background
+        // (3·(2 + 14)), a decade below at least.
         assert!((hm.y[0] - (-0.1 * RY_EV)).abs() < 1e-9);
-        assert_eq!(hm.norm, Norm::Log { vmin: 108.0 / 1000.0, vmax: 108.0 });
+        assert_eq!(hm.norm, Norm::Log { vmin: 108.0 / 10.0, vmax: 108.0 });
         assert_eq!(plots[0].vlines.len(), 1);
         assert_eq!(plots[0].xticks.as_ref().unwrap()[1].1, "X");
 
@@ -316,11 +332,22 @@ mod tests {
         assert_eq!(hm.cmap, "RdBu_r");
 
         let s = crate::rendering::plot::script_row(&plots, &[], &crate::rendering::mpl_style::Style::default(), "default");
-        assert!(s.py.contains("ax.pcolormesh(") && s.py.contains("fig.colorbar(mesh, ax=ax"));
+        assert!(s.py.contains("ax.pcolormesh(") && s.py.contains("fig.colorbar(mesh, cax=cax"));
         assert!(s.files.iter().any(|(suffix, _)| suffix == ".map.csv"));
         assert!(!s.py.contains("figsize"));
         let c = csv(&b, &v, "t");
         assert_eq!(c.lines().filter(|l| !l.starts_with('#')).count(), 1 + 12);
+    }
+
+    #[test]
+    fn the_scale_starts_at_the_background() {
+        // A floor of 1 with a few peaks of 100: two decades.
+        let mut b = sample();
+        let n = 2 * b.rows() * b.columns();
+        b.channels[0].1 = (0..n).map(|i| if i % 6 == 0 { 100.0 } else { 1.0 }).collect();
+        assert_eq!(BsfView::for_bsf(&b).decades, 2.0);
+        b.channels[0].1 = vec![0.0; n];
+        assert_eq!(BsfView::for_bsf(&b).decades, 3.0, "nothing to go by");
     }
 
     #[test]
@@ -335,7 +362,7 @@ mod tests {
         let frames = crate::rendering::plot::draw_row(&cr, &plots, &titles, &st, None);
         assert_eq!(frames.len(), 2);
         // The colour bar sits right of both panels.
-        assert!(frames[1].right < st.subplot.1 * w);
+        assert!(frames[1].right < 0.9 * w);
         drop(cr);
         let stride = surface.stride() as usize;
         let data = surface.data().unwrap();

@@ -66,10 +66,26 @@ pub struct DosView {
     pub y_max: Option<f64>,
 }
 
+/// `lo`…`hi` (eV) less the empty stretches at its ends (under 1 % of the
+/// highest total there), to whole eV with half an eV to spare; E_F and 2 eV
+/// each side stay.
+fn occupied_range(d: &Dos, lo: f64, hi: f64) -> (f64, f64) {
+    let total: Vec<Vec<f64>> = (0..d.spins).map(|s| d.total(s)).collect();
+    let at = |k: usize| total.iter().map(|t| t.get(k).copied().unwrap_or(0.0)).sum::<f64>();
+    let inside: Vec<(f64, f64)> = d.energy.iter().enumerate().filter(|(_, e)| (lo..=hi).contains(*e)).map(|(k, e)| (*e, at(k))).collect();
+    let top = inside.iter().fold(0.0f64, |m, p| m.max(p.1));
+    let full = |p: &&(f64, f64)| p.1 > 0.01 * top;
+    match (inside.iter().find(full), inside.iter().rev().find(full)) {
+        (Some(a), Some(b)) => (lo.max((a.0 - 0.5).floor().min(-2.0)), hi.min((b.0 + 0.5).ceil().max(2.0))),
+        _ => (lo, hi),
+    }
+}
+
 impl DosView {
     pub fn for_dos(d: &Dos) -> DosView {
         let lo = d.energy.first().copied().unwrap_or(-10.0);
         let hi = d.energy.last().copied().unwrap_or(5.0);
+        let (e_min, e_max) = occupied_range(d, lo.max(-8.0), hi.min(4.0));
         DosView {
             resolve: Resolve::Types,
             single_orbitals: false,
@@ -78,8 +94,8 @@ impl DosView {
             hidden: vec![false; d.components.len()],
             spin: if d.spins == 2 { SpinView::Split } else { SpinView::Sum },
             per_atom: false,
-            e_min: lo.max(-8.0),
-            e_max: hi.min(4.0),
+            e_min,
+            e_max,
             y_max: None,
         }
     }
@@ -237,22 +253,22 @@ pub fn curves(d: &Dos, v: &DosView) -> Vec<Curve> {
 pub fn y_label(d: &Dos, v: &DosView) -> String {
     // States up minus states down along the axis, per eV.
     let what = match v.spin {
-        SpinView::Along(x) => format!("\u{3c3}<sub>{}</sub> DOS", ["x", "y", "z"][x.min(2)]),
+        SpinView::Along(x) => format!("<i>\u{3c3}</i><sub>{}</sub> DOS", ["x", "y", "z"][x.min(2)]),
         _ => "DOS".into(),
     };
     match v.resolve {
-        Resolve::Types if v.per_atom => format!("{what} (states/eV per atom)"),
-        Resolve::Types => format!("{what} (states/eV per {})", d.per),
+        Resolve::Types if v.per_atom => format!("{what} (states/eV/atom)"),
+        Resolve::Types => format!("{what} (states/eV/{})", if d.per == "formula unit" { "f.u." } else { d.per }),
         Resolve::Orbitals(Group::Type(ci)) => {
             let name = d.components.get(ci).map(|c| c.label.clone()).unwrap_or_default();
-            format!("{what} (states/eV per {name} atom)")
+            format!("{what} (states/eV/{name} atom)")
         }
-        Resolve::Orbitals(Group::Picked) | Resolve::Atoms => format!("{what} (states/eV per atom)"),
+        Resolve::Orbitals(Group::Picked) | Resolve::Atoms => format!("{what} (states/eV/atom)"),
     }
 }
 
 /// The energy axis title (mathtext-free markup, see `mpl_style::layout`).
-pub const X_LABEL: &str = "E \u{2212} E<sub>F</sub> (eV)";
+pub const X_LABEL: &str = "<i>E</i> \u{2212} <i>E</i><sub>F</sub> (eV)";
 
 /// A curve's colour: the style's cycle colour for its component or
 /// orbital, the text colour for a total.
@@ -265,28 +281,23 @@ pub fn curve_ink(c: &Curve) -> Ink {
 pub fn plot(d: &Dos, v: &DosView, source: &str) -> Plot {
     let curves = curves(d, v);
     let split = curves.iter().any(|c| c.down.is_some());
+    let signed = split || matches!(v.spin, SpinView::Along(_));
     let x = Rc::new(d.energy.clone());
     let mut lines = Vec::new();
     for c in &curves {
         let ink = curve_ink(c);
         let up_name = if split { format!("{} \u{2191}", c.label) } else { c.label.clone() };
-        lines.push(Line { x: x.clone(), y: c.up.clone(), ink, label: Some(c.label.clone()), readout: Some(up_name), fill: c.is_total, mirrored: false, dashed: false });
+        // The total stands behind its parts.
+        let width = if c.is_total { 0.7 } else { 1.0 };
+        let line = |y: Vec<f64>| Line { fill: true, width, ..Line::plain(x.clone(), y, ink) };
+        lines.push(Line { label: Some(c.label.clone()), readout: Some(up_name), ..line(c.up.clone()) });
         if let Some(dn) = &c.down {
-            lines.push(Line {
-                x: x.clone(),
-                y: dn.iter().map(|v| -v).collect(),
-                ink,
-                label: None,
-                readout: Some(format!("{} \u{2193}", c.label)),
-                fill: c.is_total,
-                mirrored: true,
-                dashed: false,
-            });
+            lines.push(Line { readout: Some(format!("{} \u{2193}", c.label)), mirrored: true, ..line(dn.iter().map(|v| -v).collect()) });
         }
     }
     let xlim = if v.e_max > v.e_min { (v.e_min, v.e_max) } else { (-8.0, 4.0) };
     let ylim = v.y_max.filter(|m| *m > 0.0).map(|m| {
-        if split || matches!(v.spin, SpinView::Along(_)) {
+        if signed {
             (-m, m)
         } else {
             let lo = lines
@@ -309,8 +320,8 @@ pub fn plot(d: &Dos, v: &DosView, source: &str) -> Plot {
         xlim,
         ylim,
         lines,
-        scatters: Vec::new(),
-        hlines: if split || matches!(v.spin, SpinView::Along(_)) { vec![RefLine { at: 0.0, dashed: false }] } else { Vec::new() },
+        from_zero: !signed,
+        hlines: if signed { vec![RefLine { at: 0.0, dashed: false }] } else { Vec::new() },
         vlines: vec![RefLine { at: 0.0, dashed: true }],
         xticks: None,
         notes: if split {
@@ -407,6 +418,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_dos_opens_on_its_states_and_stands_on_zero() {
+        // States from −3 to 1 eV on a file from −10 to 10: whole eV round them.
+        let mut d = sample();
+        d.energy = (0..201).map(|k| -10.0 + 0.1 * k as f64).collect();
+        let states: Vec<f64> = d.energy.iter().map(|e| if (-3.0..=1.0).contains(e) { 1.0 } else { 0.0 }).collect();
+        for c in &mut d.components {
+            c.pdos = vec![vec![states.clone(); 2]; 2];
+        }
+        let mut v = DosView::for_dos(&d);
+        assert_eq!((v.e_min, v.e_max), (-4.0, 2.0));
+        let st = crate::rendering::mpl_style::Style::default();
+        assert!(crate::rendering::plot::y_limits(&plot(&d, &v, "t"), &st).0 < 0.0, "spin down below zero");
+        v.spin = SpinView::Sum;
+        assert_eq!(crate::rendering::plot::y_limits(&plot(&d, &v, "t"), &st).0, 0.0);
+        // Data that do go below zero are shown.
+        let mut p = plot(&d, &v, "t");
+        p.lines[1].y[100] = -1.0;
+        assert!(crate::rendering::plot::y_limits(&p, &st).0 < -1.0);
+        assert_eq!(y_label(&d, &v), "DOS (states/eV/f.u.)");
+    }
+
     /// The same two types as three atoms with s p d columns, non-collinear:
     /// total, then σx = 0, σy = 0, σz = half the total, reversed on Ni.
     fn with_sites(mut d: Dos, channels: usize) -> Dos {
@@ -473,7 +506,7 @@ mod tests {
         assert!((c[1].up[0] - 2.5).abs() < 1e-9 && (c[2].up[0] + 12.5).abs() < 1e-9);
         assert_eq!(c[0].label, "Sum of atoms");
         assert!((c[0].up[0] + 10.0).abs() < 1e-9);
-        assert!(y_label(&d, &v).starts_with("\u{3c3}<sub>z</sub> DOS"));
+        assert!(y_label(&d, &v).starts_with("<i>\u{3c3}</i><sub>z</sub> DOS"));
         assert_eq!(plot(&d, &v, "t").hlines.len(), 1);
         v.spin = SpinView::Along(0);
         assert!(curves(&d, &v).iter().all(|c| c.up[0] == 0.0));

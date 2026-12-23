@@ -63,7 +63,7 @@ pub fn l_name(l: usize) -> String {
 
 /// A name without its markup, for CSV headers: "d<sub>xy</sub>" → "d_xy".
 pub fn plain(name: &str) -> String {
-    ["<sub>", "<sup>"].iter().fold(name.to_string(), |s, t| s.replace(t, "_")).replace("</sub>", "").replace("</sup>", "")
+    ["<sub>", "<sup>"].iter().fold(name.to_string(), |s, t| s.replace(t, "_")).replace("</sub>", "").replace("</sup>", "").replace("<i>", "").replace("</i>", "")
 }
 
 /// Atoms typed as numbers from 1, in the file's order: "3, 5-8 12".

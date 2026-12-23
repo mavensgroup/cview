@@ -8,15 +8,15 @@
 // path jumps; the path's corners are named x ticks with a line down the
 // axes, E_F a dashed line across. Without fat bands spin up takes the
 // style's first cycle colour and spin down the second (dashed when both
-// are shown); with fat bands the lines take the text colour and each
-// chosen atom type and orbital is a series of dots whose area is the
-// band's weight on it, in a cycle colour it keeps while it is chosen (so
-// choosing another repaints nothing). For a non-collinear run the dots can
+// are shown); with fat bands the lines are thin, in the text colour, over
+// ribbons as wide as the band's weight on each chosen atom type and
+// orbital, in a cycle colour it keeps while it is chosen (so choosing
+// another repaints nothing). For a non-collinear run the ribbons can
 // instead show the spin of each state along x, y or z as their colour.
 
 use crate::model::bands::Bands;
 use crate::model::orbital::{column_name, l_name, Orbital};
-use crate::rendering::plot::{Ink, Line, Norm, Plot, PointValues, RefLine, Scatter};
+use crate::rendering::plot::{Ink, Line, Norm, Plot, PointValues, RefLine, Ribbon, RIBBON_MIN};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,30 +51,33 @@ pub struct BandView {
     /// Non-collinear run: colour every state by its spin along x, y or z
     /// (0, 1, 2) instead of showing `fat`.
     pub spin_axis: Option<usize>,
-    /// Marker area (pt², matplotlib's `s`) of a weight of 1.
-    pub marker: f64,
+    /// Width (pt) of the ribbon of a weight of 1.
+    pub ribbon: f64,
 }
+
+/// Default `BandView::ribbon`, pt.
+pub const RIBBON: f64 = 8.0;
+/// Width of ribbons coloured by spin, of `BandView::ribbon`: all alike, so a
+/// full weight's would run together.
+const SPIN: f64 = 0.5;
+/// Width of the band lines over ribbons, of the style's.
+const THIN: f64 = 0.4;
 
 impl BandView {
     pub fn for_bands(b: &Bands) -> BandView {
         let spin = if b.spins == 2 { SpinShow::SideBySide } else { SpinShow::Up };
-        BandView { spin, efermi: b.reference(), e_min: -3.0, e_max: 3.0, fat: Vec::new(), single_orbitals: false, spin_axis: None, marker: 40.0 }
+        BandView { spin, efermi: b.reference(), e_min: -3.0, e_max: 3.0, fat: Vec::new(), single_orbitals: false, spin_axis: None, ribbon: RIBBON }
     }
 
     pub fn chosen(&self, comp: usize, orbital: Orbital) -> Option<&FatSeries> {
         self.fat.iter().find(|f| f.comp == comp && f.orbital == orbital)
     }
 
-    /// Show or hide a series. `place` is its place in `fat_choices`: that
-    /// cycle colour, or the first free one when another series has it
-    /// (`cycle`: the number of colours in the style).
-    pub fn choose(&mut self, comp: usize, orbital: Orbital, on: bool, place: usize, cycle: usize) {
+    /// Show or hide a series; it takes the first cycle colour no other has.
+    pub fn choose(&mut self, comp: usize, orbital: Orbital, on: bool) {
         self.fat.retain(|f| f.comp != comp || f.orbital != orbital);
         if on {
-            let cycle = cycle.max(1);
-            let taken = |c: usize| self.fat.iter().any(|f| f.colour % cycle == c);
-            let first = place % cycle;
-            let colour = if taken(first) { (0..cycle).find(|c| !taken(*c)).unwrap_or(first) } else { first };
+            let colour = (0..).find(|c| self.fat.iter().all(|f| f.colour != *c)).unwrap_or(0);
             self.fat.push(FatSeries { comp, orbital, colour });
         }
     }
@@ -103,7 +106,7 @@ fn spin_of(b: &Bands, axis: usize, at: (usize, usize, usize)) -> f64 {
     types.map(|(c, _)| (0..w.ls.len()).map(|m| w.get(c, Orbital::M(m), 1 + axis, at)).sum::<f64>()).sum()
 }
 
-pub const Y_LABEL: &str = "E \u{2212} E<sub>F</sub> (eV)";
+pub const Y_LABEL: &str = crate::rendering::dos_plot::X_LABEL;
 
 /// The panels: the spins each one shows.
 fn panels(b: &Bands, v: &BandView) -> Vec<Vec<usize>> {
@@ -169,60 +172,52 @@ fn panel(b: &Bands, v: &BandView, spins: &[usize], legend: bool, source: &str) -
             let y: Vec<f64> = at.iter().map(|k| k.map_or(f64::NAN, |k| b.energy[s][n][k] - v.efermi)).collect();
             let mut l = Line::plain(x.clone(), y, ink);
             l.dashed = both && s == 1;
+            l.width = if fat || axis.is_some() { THIN } else { 1.0 };
             if both && i == 0 {
                 l.label = Some(name.into());
             }
             lines.push(l);
         }
     }
-    let mut scatters = Vec::new();
+    // One ribbon series: the bands of `spins` one after another, broken
+    // between bands and at jumps. `each` gives a state's width and value.
+    let ribbon = |each: &dyn Fn(usize, usize, usize) -> (f64, f64)| -> (Ribbon, Vec<f64>) {
+        let (mut r, mut values) = (Ribbon::default(), Vec::new());
+        for &s in &spins {
+            for n in visible_bands(b, v, s) {
+                for k in at.iter().copied().chain([None]) {
+                    let (w, value) = k.map_or((f64::NAN, f64::NAN), |k| each(s, n, k));
+                    r.x.push(k.map_or(f64::NAN, |k| b.distance[k]));
+                    r.y.push(k.map_or(f64::NAN, |k| b.energy[s][n][k] - v.efermi));
+                    r.width.push(w);
+                    values.push(value);
+                }
+            }
+        }
+        (r, values)
+    };
+    let mut ribbons = Vec::new();
     if let (true, Some(w)) = (fat, b.weights.as_ref()) {
         for f in &v.fat {
             let name = [false, true]
                 .iter()
                 .find_map(|&single| fat_choices(b, single).into_iter().find(|ch| ch.0 == f.comp && ch.1 == f.orbital));
             let Some((_, _, name)) = name else { continue };
-            let label = legend.then_some(name);
-            let mut sc = Scatter { x: Vec::new(), y: Vec::new(), size: Vec::new(), ink: Ink::Cycle(f.colour), label, values: None };
-            for &s in &spins {
-                for n in visible_bands(b, v, s) {
-                    for k in 0..b.distance.len() {
-                        let wt = w.get(f.comp, f.orbital, 0, (s, n, k));
-                        if wt >= 0.01 {
-                            sc.x.push(b.distance[k]);
-                            sc.y.push(b.energy[s][n][k] - v.efermi);
-                            sc.size.push(wt * v.marker);
-                        }
-                    }
-                }
-            }
-            scatters.push(sc);
+            let (r, _) = ribbon(&|s, n, k| (w.get(f.comp, f.orbital, 0, (s, n, k)) * v.ribbon, 0.0));
+            ribbons.push(Ribbon { ink: Ink::Cycle(f.colour), label: legend.then_some(name), ..r });
         }
     }
     let mut colorbar = None;
     if let Some(axis) = axis {
-        let (mut x, mut y, mut values) = (Vec::new(), Vec::new(), Vec::new());
-        let mut top = 0.0f64;
-        for n in visible_bands(b, v, 0) {
-            for k in 0..b.distance.len() {
-                let (e, spin) = (b.energy[0][n][k] - v.efermi, spin_of(b, axis, (0, n, k)));
-                if spin.is_finite() {
-                    x.push(b.distance[k]);
-                    y.push(e);
-                    values.push(spin);
-                    if e >= v.e_min && e <= v.e_max {
-                        top = top.max(spin.abs());
-                    }
-                }
-            }
-        }
+        let (r, values) = ribbon(&|s, n, k| (SPIN * v.ribbon, spin_of(b, axis, (s, n, k))));
+        let shown = |e: f64| e >= v.e_min && e <= v.e_max;
+        let top = r.y.iter().zip(&values).filter(|(e, s)| shown(**e) && s.is_finite()).fold(0.0f64, |m, (_, s)| m.max(s.abs()));
         // Symmetric about zero, so white is no spin along the axis. A state
         // has at most 1; only a ghost state (weight far above 1) has more.
         let top = if top > 1e-3 { top.min(1.0) } else { 1.0 };
-        let size = vec![v.marker; x.len()];
         let values = PointValues { v: values, norm: Norm::Linear { vmin: -top, vmax: top }, cmap: "RdBu_r".into() };
-        scatters.push(Scatter { x, y, size, ink: Ink::Text, label: None, values: Some(values) });
-        colorbar = Some(format!("\u{3c3}<sub>{}</sub>", ["x", "y", "z"][axis.min(2)]));
+        ribbons.push(Ribbon { values: Some(values), ..r });
+        colorbar = Some(format!("<i>\u{3c3}</i><sub>{}</sub>", ["x", "y", "z"][axis.min(2)]));
     }
     let last = b.distance.last().copied().unwrap_or(1.0);
     let ticks: Vec<(f64, String)> = b.corners.iter().map(|(k, l)| (b.distance[*k], l.clone())).collect();
@@ -234,10 +229,10 @@ fn panel(b: &Bands, v: &BandView, spins: &[usize], legend: bool, source: &str) -
         provenance.push(format!("E_F = {ef} eV is the self-consistent run's, from {}", from.display()));
     }
     if fat {
-        provenance.push(format!("Fat bands: marker area s = weight \u{d7} {} pt\u{b2}; weights below 0.01 left out", v.marker));
+        provenance.push(format!("Fat bands: ribbon width = weight \u{d7} {} pt; under {RIBBON_MIN} pt left out", v.ribbon));
     }
     if axis.is_some() {
-        provenance.push("Dot colour: the state's spin along the axis (of SAXIS), summed over VASP's projections on all atoms".into());
+        provenance.push("Ribbon colour: the state's spin along the axis (of SAXIS), summed over VASP's projections on all atoms".into());
     }
     Plot {
         xlabel: String::new(),
@@ -245,8 +240,10 @@ fn panel(b: &Bands, v: &BandView, spins: &[usize], legend: bool, source: &str) -
         xlim: (0.0, if last > 0.0 { last } else { 1.0 }),
         ylim: Some((v.e_min, v.e_max)),
         lines,
-        scatters,
+        ribbons,
         colorbar,
+        // Bands fill the axes.
+        legend_above: true,
         hlines: vec![RefLine { at: 0.0, dashed: true }],
         vlines: ticks.iter().filter(|t| t.0 > 1e-9 && t.0 < last - 1e-9).map(|t| RefLine { at: t.0, dashed: false }).collect(),
         xticks: Some(ticks),
@@ -350,17 +347,19 @@ mod tests {
     }
 
     #[test]
-    fn fat_bands_are_dots_coloured_by_choice() {
+    fn fat_bands_are_ribbons_as_wide_as_the_weight() {
         let b = sample();
         let mut v = BandView::for_bands(&b);
-        v.choose(0, Orbital::L(2), true, 2, 10);
+        v.choose(0, Orbital::L(2), true);
         v.spin = SpinShow::Up;
         let p = plot(&b, &v, "t");
-        assert!(p.lines.iter().all(|l| l.ink == Ink::Text && l.label.is_none()));
-        assert_eq!(p.scatters.len(), 1);
-        assert_eq!(p.scatters[0].ink, Ink::Cycle(2), "Ti d is the third choice");
-        assert_eq!(p.scatters[0].x.len(), 4);
-        assert!((p.scatters[0].size[0] - 20.0).abs() < 1e-9);
+        assert!(p.lines.iter().all(|l| l.ink == Ink::Text && l.label.is_none() && l.width < 1.0));
+        assert_eq!((p.ribbons.len(), p.ribbons[0].ink), (1, Ink::Cycle(0)));
+        // Two bands in the window, each 4 k-points, a break at the jump and
+        // one at its end; the first has weight 0.5, the second none.
+        let r = &p.ribbons[0];
+        assert_eq!(r.width.len(), 2 * 6);
+        assert!((r.width[0] - 0.5 * RIBBON).abs() < 1e-9 && r.x[2].is_nan() && r.width[5].is_nan() && r.width[6] == 0.0);
         let text = csv(&b, &v, "t");
         assert!(text.lines().nth(2).unwrap().starts_with("distance (1/A),k1,k2,k3,up band 1"));
     }
@@ -368,13 +367,14 @@ mod tests {
     #[test]
     fn a_chosen_series_keeps_its_colour() {
         let mut v = BandView::for_bands(&sample());
-        // Places 1 and 8 share a colour in a 7-colour cycle.
-        v.choose(0, Orbital::M(1), true, 1, 7);
-        v.choose(1, Orbital::M(1), true, 8, 7);
+        v.choose(0, Orbital::M(1), true);
+        v.choose(1, Orbital::M(1), true);
         let colour = |v: &BandView, c| v.chosen(c, Orbital::M(1)).map(|f| f.colour);
-        assert_eq!((colour(&v, 0), colour(&v, 1)), (Some(1), Some(0)));
-        v.choose(0, Orbital::M(1), false, 1, 7);
-        assert_eq!((colour(&v, 0), colour(&v, 1)), (None, Some(0)));
+        assert_eq!((colour(&v, 0), colour(&v, 1)), (Some(0), Some(1)));
+        v.choose(0, Orbital::M(1), false);
+        assert_eq!((colour(&v, 0), colour(&v, 1)), (None, Some(1)));
+        v.choose(2, Orbital::M(1), true);
+        assert_eq!(colour(&v, 2), Some(0), "the first free one");
     }
 
     #[test]
@@ -395,13 +395,13 @@ mod tests {
         let mut v = BandView::for_bands(&b);
         v.spin_axis = Some(2);
         let p = plot(&b, &v, "t");
-        let dots = p.scatters[0].values.as_ref().unwrap();
-        assert!((dots.v[0] - 0.6).abs() < 1e-6 && (dots.v[4] + 0.8).abs() < 1e-6);
-        assert!(matches!(dots.norm, Norm::Linear { vmin, vmax } if (vmin + 0.8).abs() < 1e-6 && vmin == -vmax));
-        assert_eq!(p.colorbar.as_deref(), Some("\u{3c3}<sub>z</sub>"));
+        let spins = p.ribbons[0].values.as_ref().unwrap();
+        assert!((spins.v[0] - 0.6).abs() < 1e-6 && spins.v[2].is_nan() && (spins.v[6] + 0.8).abs() < 1e-6);
+        assert!(matches!(spins.norm, Norm::Linear { vmin, vmax } if (vmin + 0.8).abs() < 1e-6 && vmin == -vmax));
+        assert_eq!(p.colorbar.as_deref(), Some("<i>\u{3c3}</i><sub>z</sub>"));
         // Without spin parts the axis is ignored.
         let p = plot(&sample(), &v, "t");
-        assert!(p.scatters.is_empty() && p.colorbar.is_none());
+        assert!(p.ribbons.is_empty() && p.colorbar.is_none());
     }
 
     #[test]
@@ -409,7 +409,7 @@ mod tests {
         let b = sample();
         let mut v = BandView::for_bands(&b);
         assert_eq!(v.spin, SpinShow::SideBySide);
-        v.choose(0, Orbital::L(2), true, 2, 10);
+        v.choose(0, Orbital::L(2), true);
         let (plots, titles) = figure(&b, &v, "t");
         assert_eq!(plots.len(), 2);
         assert_eq!(titles, vec!["Spin up", "Spin down"]);
@@ -417,9 +417,9 @@ mod tests {
         assert!(plots.iter().all(|p| p.lines.len() == 2 && p.lines.iter().all(|l| !l.dashed && l.label.is_none())));
         assert!((plots[1].lines[0].y[0] - (0.7 - 1.0)).abs() < 1e-12);
         // The fat-band legend is on the first panel only.
-        assert!(plots[0].scatters[0].label.is_some() && plots[1].scatters[0].label.is_none());
+        assert!(plots[0].ribbons[0].label.is_some() && plots[1].ribbons[0].label.is_none());
         let s = crate::rendering::plot::script_row(&plots, &titles, &crate::rendering::mpl_style::Style::default(), "default");
-        assert!(s.py.contains("fig, axs = plt.subplots(1, 2, sharey=True)"));
+        assert!(s.py.contains("fig, axs = plt.subplots(1, 2, sharey=True, layout=\"constrained\")"));
         assert!(s.py.contains("ax = axs[1]") && s.py.contains("ax.set_title(\"Spin down\")"));
         assert_eq!(s.py.matches("ax.set_ylabel").count(), 1);
         assert!(!s.py.contains("figsize"));

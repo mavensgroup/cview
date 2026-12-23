@@ -82,7 +82,7 @@ A non-relativistic run (IREL = 1) has identical spin channels, so they are not o
 
 ## Colour scale
 
-- **Log scale** (the default) spans **Decades** below the largest value shown. Spectral peaks are much higher than the background, so a log scale shows both.
+- **Log scale** (the default) spans **Decades** below the largest value shown. Spectral peaks are much higher than the background, so a log scale shows both. It opens with as many decades (1 to 3) as lie between the background and the highest peak of the file, so the colours go to the bands.
 - **Linear scale** puts the top colour at **Top at %** of the largest value shown. A polarisation is always linear, from −top to +top.
 - **Colours**:
   - **Default** is the style's `image.cmap` for A(k, E) (matplotlib's viridis unless the style sets one) and `RdBu_r` for a polarisation.
@@ -92,7 +92,7 @@ A non-relativistic run (IREL = 1) has identical spin channels, so they are not o
 
 ## Style and saving
 
-The plot follows the same [matplotlib style](dos.md#plot-style) as the DOS and band windows. The figure size is the style's `figure.figsize`. The colour bar takes its room from the axes as `fig.colorbar` does: 15 % of the width, after a 5 % gap.
+The plot follows the same [matplotlib style](dos.md#plot-style) as the DOS and band windows. The figure size is the style's `figure.figsize`. The colour bar stands beside the axes, as high as they are.
 
 - **Save Figure…** writes PDF, SVG or PNG. In PDF and SVG the map is an image at the style's `savefig.dpi`, with the axes, text and colour bar as vectors. This is what matplotlib does with `rasterized=True`.
 - **Export Data…** writes every channel at every grid point as CSV, summed over sites and per site: the k (or k₁, k₂) coordinate, then E − E<sub>F</sub> in eV.

@@ -30,20 +30,24 @@ impl DensityChannel {
         }
     }
 
-    /// Symbol and unit of the values, for a colour bar.
+    /// Symbol and unit of the values, for a colour bar, with the markup of
+    /// `rendering::plot` labels.
     pub fn value_label(&self, quantity: Quantity, normalize: bool) -> String {
-        let s = quantity.symbol();
+        let s = match quantity {
+            Quantity::Elf => quantity.symbol().to_string(),
+            _ => format!("<i>{}</i>", quantity.symbol()),
+        };
         let density = quantity == Quantity::Density;
         let symbol = match self {
-            Self::Total => s.to_string(),
+            Self::Total => s,
             Self::SpinUp => format!("{s}↑"),
             Self::SpinDown => format!("{s}↓"),
-            Self::Magnetization if density => "m".into(),
+            Self::Magnetization if density => "<i>m</i>".into(),
             Self::Magnetization => format!("{s}↑ − {s}↓"),
         };
         let unit = match (density, *self == Self::Magnetization, normalize) {
-            (true, true, true) => "μB/Å³",
-            (true, true, false) => "μB",
+            (true, true, true) => "<i>μ</i><sub>B</sub>/Å³",
+            (true, true, false) => "<i>μ</i><sub>B</sub>",
             (true, false, false) => "e",
             _ => quantity.unit(),
         };

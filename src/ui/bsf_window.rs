@@ -556,7 +556,7 @@ fn show_bsf(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bsf) {
         .chain(b.sites.iter().enumerate().map(|(q, s)| format!("Site {}: {s}", q + 1)))
         .collect();
     let view = BsfView::for_bsf(&b);
-    let ef = view.efermi;
+    let (ef, decades) = (view.efermi, view.decades);
     let summary = summary(&b, &path);
     // Energy window: the whole grid to start with.
     let e_span = match &b.grid {
@@ -591,6 +591,7 @@ fn show_bsf(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bsf) {
         ui.e_max.set_value((hi * 100.0).ceil() / 100.0);
     }
     ui.efermi.set_value(ef);
+    ui.decades.set_value(decades);
     apply_controls(page, ui);
     sync_cmap(page, ui);
 }

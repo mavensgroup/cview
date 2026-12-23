@@ -54,14 +54,14 @@ struct Widgets {
     efermi_scf: Button,
     e_min: SpinButton,
     e_max: SpinButton,
-    marker: SpinButton,
+    width: SpinButton,
     fat_btn: Button,
     fat_box: FlowBox,
     /// The switches in `fat_box`, in order.
     fat_checks: Rc<RefCell<Vec<CheckButton>>>,
     /// Shown once fat bands are loaded.
     fat_row: GtkBox,
-    dots: DropDown,
+    ribbons: DropDown,
     orbital: DropDown,
     atoms: Entry,
     from_selection: Button,
@@ -148,7 +148,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     row1.append(&save_csv);
     row1.append(&save_py);
 
-    // Row 2: spins, E_F, energy window. Row 3: fat bands, marker size.
+    // Row 2: spins, E_F, energy window. Row 3: fat bands, ribbon width.
     let row2 = GtkBox::new(Orientation::Horizontal, 8);
     let row3 = GtkBox::new(Orientation::Horizontal, 8);
     let fat_btn = Button::with_label("Load Fat Bands");
@@ -158,9 +158,9 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     ));
     let (fat_box, fat_scroll) = switch_box();
     let fat_row = GtkBox::new(Orientation::Horizontal, 8);
-    let dots = DropDown::from_strings(&["Orbital weights", "Spin along x", "Spin along y", "Spin along z"]);
-    dots.set_tooltip_text(Some(
-        "What the dots show: the weight of a state on the chosen orbitals as the dot's size, or its spin along an axis (of SAXIS) as the colour",
+    let ribbons = DropDown::from_strings(&["Orbital weights", "Spin along x", "Spin along y", "Spin along z"]);
+    ribbons.set_tooltip_text(Some(
+        "What the ribbons show: the weight of a state on the chosen orbitals as the ribbon's width, or its spin along an axis (of SAXIS) as the colour",
     ));
     let orbital = DropDown::from_strings(&["s p d f", "Single orbitals"]);
     orbital.set_tooltip_text(Some("Orbitals summed over each l, or one by one (d_xy, d_yz \u{2026}; VASP LORBIT = 11 or non-SOC QE projwfc.x)"));
@@ -177,8 +177,8 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         s.set_value(val);
         s
     };
-    let marker = num(1.0, 1000.0, 5.0, 40.0, 0);
-    marker.set_tooltip_text(Some("Dot area (pt\u{b2}, matplotlib's s) for a weight of 1"));
+    let width = num(0.5, 30.0, 0.5, band_plot::RIBBON, 1);
+    width.set_tooltip_text(Some("Width (pt) of a band's ribbon where its weight is 1"));
     let e_min = num(-100.0, 100.0, 0.5, -3.0, 1);
     let e_max = num(-100.0, 100.0, 0.5, 3.0, 1);
     row2.append(&spin);
@@ -195,7 +195,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     }
     row2.append(&Label::new(Some("eV")));
     row3.append(&fat_btn);
-    row3.append(&dots);
+    row3.append(&ribbons);
     row3.append(&orbital);
     row3.append(&Label::new(Some("Atoms")));
     row3.append(&atoms);
@@ -203,8 +203,8 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     let spacer = Label::new(None);
     spacer.set_hexpand(true);
     row3.append(&spacer);
-    row3.append(&Label::new(Some("Dot size")));
-    row3.append(&marker);
+    row3.append(&Label::new(Some("Ribbon width")));
+    row3.append(&width);
     // Row 4, once loaded: a switch per orbital.
     fat_row.append(&fat_scroll);
     fat_row.set_visible(false);
@@ -223,7 +223,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     root.append(&area);
     root.append(&summary);
     // Menus that only some files have a use for.
-    dots.set_visible(false);
+    ribbons.set_visible(false);
     orbital.set_visible(false);
     window.set_child(Some(&root));
 
@@ -238,12 +238,12 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         efermi_scf,
         e_min,
         e_max,
-        marker,
+        width,
         fat_btn,
         fat_box,
         fat_checks: Rc::new(RefCell::new(Vec::new())),
         fat_row,
-        dots,
+        ribbons,
         orbital,
         atoms,
         from_selection,
@@ -297,7 +297,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         let (page, ui) = (page.clone(), ui.clone());
         Rc::new(move || apply_controls(&page, &ui))
     };
-    for dd in [&ui.spin, &ui.dots] {
+    for dd in [&ui.spin, &ui.ribbons] {
         let f = changed.clone();
         dd.connect_selected_notify(move |_| f());
     }
@@ -337,7 +337,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
             }
         });
     }
-    for s in [&ui.efermi, &ui.e_min, &ui.e_max, &ui.marker] {
+    for s in [&ui.efermi, &ui.e_min, &ui.e_max, &ui.width] {
         let f = changed.clone();
         s.connect_value_changed(move |_| f());
     }
@@ -411,7 +411,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
 /// Debugging aid: `CVIEW_BANDS_SNAPSHOT=out.png cview run.vasprun.xml` opens
 /// this window on the file, (with `CVIEW_BANDS_FAT=1`) loads fat bands and
 /// shows the first two choices, saves the whole window and quits.
-/// `CVIEW_BANDS_VIEW="atoms=3;single;dots=3;on=4,9;window=-1,2"` sets the
+/// `CVIEW_BANDS_VIEW="atoms=3;single;ribbons=3;on=4,9;window=-1,2"` sets the
 /// Atoms field before loading, then the menus (entries from 0), the
 /// switches to turn on and the energy window.
 fn snapshot_when_drawn(page: &Rc<RefCell<Page>>, ui: &Widgets, window: &Window, out: PathBuf, fat: bool) {
@@ -444,8 +444,8 @@ fn snapshot_when_drawn(page: &Rc<RefCell<Page>>, ui: &Widgets, window: &Window, 
             if option("single").is_some() {
                 ui.orbital.set_selected(1);
             }
-            if let Some(k) = option("dots").and_then(|v| v.parse().ok()) {
-                ui.dots.set_selected(k);
+            if let Some(k) = option("ribbons").and_then(|v| v.parse().ok()) {
+                ui.ribbons.set_selected(k);
             }
             let on: Vec<usize> = option("on").unwrap_or("0,1".into()).split(',').filter_map(|k| k.parse().ok()).collect();
             let checks = ui.fat_checks.borrow().clone();
@@ -489,7 +489,7 @@ fn set_enabled(ui: &Widgets, on: bool) {
         ui.efermi_reset.upcast_ref(),
         ui.e_min.upcast_ref(),
         ui.e_max.upcast_ref(),
-        ui.marker.upcast_ref(),
+        ui.width.upcast_ref(),
         ui.fat_btn.upcast_ref(),
         ui.atoms.upcast_ref(),
         ui.from_selection.upcast_ref(),
@@ -512,8 +512,8 @@ fn apply_controls(page: &Rc<RefCell<Page>>, ui: &Widgets) {
         v.efermi = ui.efermi.value();
         v.e_min = ui.e_min.value();
         v.e_max = ui.e_max.value();
-        v.marker = ui.marker.value();
-        v.spin_axis = (ui.dots.get_visible() && ui.dots.selected() > 0).then(|| ui.dots.selected() as usize - 1);
+        v.ribbon = ui.width.value();
+        v.spin_axis = (ui.ribbons.get_visible() && ui.ribbons.selected() > 0).then(|| ui.ribbons.selected() as usize - 1);
         // The orbital switches have no part in a plot of the spin.
         ui.fat_row.set_sensitive(v.spin_axis.is_none());
         ui.orbital.set_sensitive(v.spin_axis.is_none());
@@ -553,20 +553,20 @@ fn rebuild_fat(page: &Rc<RefCell<Page>>, ui: &Widgets) {
     if b.weights.is_none() {
         return;
     }
-    for (place, (c, o, name)) in band_plot::fat_choices(b, v.single_orbitals).into_iter().enumerate() {
+    for (c, o, name) in band_plot::fat_choices(b, v.single_orbitals) {
         let item = GtkBox::new(Orientation::Horizontal, 4);
         let swatch = DrawingArea::new();
         swatch.set_content_width(12);
         swatch.set_content_height(12);
         swatch.set_valign(Align::Center);
         {
-            // The series' colour; hollow while it is off, as its colour is
-            // settled when it is switched on.
+            // The series' colour; an empty ring while it is off, as it gets
+            // one when it is switched on.
             let page = page.clone();
             swatch.set_draw_func(move |_, cr, w, h| {
                 let p = page.borrow();
                 let chosen = p.view.as_ref().and_then(|v| v.chosen(c, o)).map(|f| f.colour);
-                let rgb = p.style.series(chosen.unwrap_or(place));
+                let rgb = chosen.map_or((0.5, 0.5, 0.5, 1.0), |c| p.style.series(c));
                 cr.set_source_rgba(rgb.0, rgb.1, rgb.2, rgb.3);
                 cr.set_line_width(1.0);
                 cr.arc(w as f64 / 2.0, h as f64 / 2.0, (w.min(h) as f64) / 2.0 - 1.0, 0.0, std::f64::consts::TAU);
@@ -579,9 +579,8 @@ fn rebuild_fat(page: &Rc<RefCell<Page>>, ui: &Widgets) {
         check.connect_toggled(move |chk| {
             {
                 let mut p = page.borrow_mut();
-                let cycle = p.style.cycle.len();
                 if let Some(v) = p.view.as_mut() {
-                    v.choose(c, o, chk.is_active(), place, cycle);
+                    v.choose(c, o, chk.is_active());
                 }
             }
             if let Some(d) = dot.upgrade() {
@@ -686,7 +685,7 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
     if !same_file {
         ui.atoms.set_text("");
         ui.orbital.set_selected(0);
-        ui.dots.set_selected(0);
+        ui.ribbons.set_selected(0);
     }
     let spin_parts = b.weights.as_ref().is_some_and(|w| w.channels == 4);
     let single = b.weights.as_ref().is_some_and(|w| orbital::is_lm(w.ls.len()));
@@ -720,7 +719,7 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
         "Read the orbital projections (VASP LORBIT or QE projwfc.x) to show each band's weight on an atom type and orbital. \
          Streams the whole file: a few seconds for a few hundred MB."
     }));
-    ui.dots.set_visible(spin_parts);
+    ui.ribbons.set_visible(spin_parts);
     ui.orbital.set_visible(single);
     ui.efermi_scf.set_visible(scf.is_some());
     if let Some(file) = &scf {

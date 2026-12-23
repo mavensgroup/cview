@@ -33,7 +33,7 @@ The plot shows the file's data as written. CView never swaps, merges, smooths or
 | **Spin split** / **Sum of spins** | Spin up above, spin down mirrored below; or their sum |
 | **Total DOS** / **Spin along x, y, z** | Non-collinear runs, in place of the two above (see below) |
 | **Per atom** | Atom types only: plot each type per atom rather than per formula unit. The total is then hidden, because it is per formula unit |
-| **Total** | Show or hide the filled total |
+| **Total** | Show or hide the total, a thin line with a grey fill behind the coloured curves |
 | Curve switches | Show or hide each type or orbital. A curve keeps its colour when others are hidden |
 | **E − E<sub>F</sub> from / to** | Energy window, eV |
 | **DOS max** | Fixed upper limit of the DOS axis; 0 fits the visible curves |
@@ -41,6 +41,8 @@ The plot shows the file's data as written. CView never swaps, merges, smooths or
 Per formula unit (SPR-KKR) or per cell (VASP, Quantum ESPRESSO) means each type is weighted by its sites in the cell and its concentration (for a CPA alloy component), so the type curves add up to the total.
 
 Curves of chosen atoms are per atom. Use them for a defect's neighbours, for example, against the same element far from it.
+
+The window opens on the energies that hold states, within −8 to 4 eV: empty stretches at the ends are left out. Without a spin split the DOS axis starts at zero.
 
 When a plot has more curves than its style has colours, the colours start again with dashed lines.
 
@@ -91,7 +93,15 @@ The plot follows a **matplotlib style**. CView reads `.mplstyle` files, matplotl
 - legend frame and placement (`legend.loc`, including `best`)
 - colour cycle (`axes.prop_cycle`)
 
-Anything a style leaves out keeps matplotlib's default, so with no style the figure looks like plain matplotlib. CView never picks a figure size of its own.
+Anything a style leaves out keeps matplotlib's default, so with no style the figure looks like plain matplotlib. CView never picks a figure size of its own: draw each figure at the size it will have in print (`figure.figsize`), and its text and lines come out as the style says.
+
+What CView settles itself, in every plot:
+- **Margins** fit the labels, as `figure.constrained_layout.use` does; `figure.subplot.*` is not used. A label longer than the page is high gets smaller.
+- **The legend** goes above the axes when every place inside would cover a curve, and always in band plots. A `legend.loc` other than `best` is kept.
+- **Colours** of the cycle that look like `text.color` are passed over, since totals and reference lines take that colour.
+- **Guides** (the corners of a k-path) take `grid.color` and `grid.linewidth`. On a dark colour map the Fermi level is white.
+- **Contours** take `contour.linewidth`, or half of `lines.linewidth` when that is not set.
+- **Symbols** of quantities are italic (*E*, *k*, *ρ*), units and names upright.
 
 Choose the style with **Style** in the window's toolbar, or in **Preferences → Export / Plot → Plot Style**. Name it the way `plt.style.use` does:
 
@@ -110,7 +120,8 @@ Notes:
 
 - SciencePlots' `science` style is not the *Science* journal's. *Nature*'s own figure guide asks for sans-serif text of 5–7 pt, 89 mm (single column) or 183 mm (double column) wide, editable text with embedded fonts, and a colour-blind-safe palette without red/green pairs. `science, nature` gives the size and fonts, but its colour cycle is SciencePlots' (it includes green and red). For a palette Nature recommends, use a style of your own with that `axes.prop_cycle`.
 - LaTeX is not run (`text.usetex` is ignored), so `science` text uses the style's serif font rather than Computer Modern.
-- `savefig.bbox: tight` crops matplotlib's saved figure to its contents. CView keeps the `figure.figsize` size and fits the axes to the labels inside it, as `figure.constrained_layout.use` does.
+- `savefig.bbox: tight` crops matplotlib's saved figure to its contents. CView keeps the `figure.figsize` size.
+- For your own style: about 1.2 pt for `lines.linewidth` suits a one-column figure (3.4 in), and `lines.dash_capstyle: butt` keeps the gaps of thin dashed lines open.
 - Fonts: matplotlib ships its own copies of DejaVu Sans and DejaVu Serif, so it always has them; CView uses the fonts installed on your system. When a style's font is missing (DejaVu Serif for `science` is often not installed, and DejaVu is rarely installed on Windows or macOS), CView uses the next font in the style's list and says so in the System Log. Text widths then differ slightly from matplotlib's; install the font to match exactly.
 - The canvas shows the figure at its real proportions, scaled to fit the window, so the screen shows what Save Figure writes.
 
