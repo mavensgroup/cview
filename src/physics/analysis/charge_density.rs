@@ -85,6 +85,10 @@ pub struct DensitySlice {
     /// Physical extent in Å: (x_range, y_range) for axis ticks
     pub x_extent_ang: f64,
     pub y_extent_ang: f64,
+    /// The slice's two edges as drawn, Å: from (0, 0) along its columns and
+    /// along its rows. They meet at the cell's own angle, so that every
+    /// direction is to scale.
+    pub edges: [(f64, f64); 2],
     /// Plane description for annotation (e.g. "(001) z=0.50")
     pub plane_annotation: String,
     /// Cell boundary polygon in normalised [0,1] plot coordinates.
@@ -165,10 +169,10 @@ fn lattice_length(lat: &[[f64; 3]; 3], i: usize) -> f64 {
     lattice_vec(lat, i).norm()
 }
 
-/// Warning suffix for fractional-axis slices of oblique cells: the map is
-/// rendered on an orthogonal frame, so when the two in-plane axes are not
-/// perpendicular (e.g. hexagonal (001), γ = 120°) distances and symmetry
-/// read off the plot are sheared. Empty for orthogonal planes.
+/// Note on fractional-axis slices of oblique cells: rows and columns of the
+/// data run along axes that are not perpendicular (e.g. hexagonal (001),
+/// γ = 120°). The plot is drawn at that angle; exported data plotted on a
+/// rectangle are sheared. Empty for orthogonal planes.
 fn oblique_note(lat: &[[f64; 3]; 3], i: usize, j: usize) -> String {
     let a = lattice_vec(lat, i);
     let b = lattice_vec(lat, j);
@@ -177,7 +181,7 @@ fn oblique_note(lat: &[[f64; 3]; 3], i: usize, j: usize) -> String {
         .acos()
         .to_degrees();
     if (angle - 90.0).abs() > 0.1 {
-        format!(" — in-plane angle {angle:.1}°, axes not orthogonal: map is sheared")
+        format!(" — in-plane angle {angle:.1}°, the data's rows and columns are not perpendicular")
     } else {
         String::new()
     }
@@ -249,6 +253,11 @@ pub fn extract_slice(
         y_label: AXES[cy].to_string(),
         x_extent_ang: lattice_length(lat, cx),
         y_extent_ang: lattice_length(lat, cy),
+        edges: {
+            let (a, b) = (lattice_vec(lat, cx), lattice_vec(lat, cy));
+            let along = a.dot(&b) / a.norm();
+            [(a.norm(), 0.0), (along, (b.norm_squared() - along * along).max(0.0).sqrt())]
+        },
         plane_annotation: format!("({index}) {name} = {position:.3}{}", oblique_note(lat, cx, cy)),
         cell_boundary_uv: Vec::new(),
     })
@@ -257,6 +266,20 @@ pub fn extract_slice(
 // ---------------------------------------------------------------------------
 // Atom projection onto a fractional-axis slice
 // ---------------------------------------------------------------------------
+
+/// The values of a fractional coordinate inside the closed cell: both 0 and 1
+/// for one on a face.
+fn in_closed_cell(x: f64) -> Vec<f64> {
+    const ON_FACE: f64 = 1e-4;
+    let x = x.rem_euclid(1.0);
+    if x < ON_FACE {
+        vec![x, x + 1.0]
+    } else if x > 1.0 - ON_FACE {
+        vec![x - 1.0, x]
+    } else {
+        vec![x]
+    }
+}
 
 /// Project atoms onto a fractional-axis slice, returning those within `tolerance`
 /// (in fractional units along the perpendicular axis) of the slice position.
@@ -280,7 +303,7 @@ pub fn project_atoms_fractional(
     chgcar
         .atoms
         .iter()
-        .filter_map(|atom| {
+        .flat_map(|atom| {
             let f = atom.frac_coords;
             let (perp_frac, x_frac, y_frac) = match plane {
                 SlicePlane::XY => (f[2], f[0], f[1]),
@@ -295,14 +318,11 @@ pub fn project_atoms_fractional(
             }
 
             if df <= tolerance {
-                Some(ProjectedAtom {
-                    x: x_frac.rem_euclid(1.0),
-                    y: y_frac.rem_euclid(1.0),
-                    element: atom.element.clone(),
-                    distance_ang: df * perp_length,
-                })
+                let (xs, ys) = (in_closed_cell(x_frac), in_closed_cell(y_frac));
+                let at = |x: f64, y: f64| ProjectedAtom { x, y, element: atom.element.clone(), distance_ang: df * perp_length };
+                xs.iter().flat_map(|&x| ys.iter().map(move |&y| (x, y))).map(|(x, y)| at(x, y)).collect()
             } else {
-                None
+                Vec::new()
             }
         })
         .collect()
@@ -339,15 +359,35 @@ impl HklPlane {
         let to_frac = to_cart.try_inverse()?;
         // Reciprocal lattice vectors are the rows of `to_frac`.
         let normal = (to_frac.transpose() * Vector3::new(hkl[0] as f64, hkl[1] as f64, hkl[2] as f64)).normalize();
-        // Two orthonormal in-plane vectors
-        let seed = if normal.x.abs() <= normal.y.abs() && normal.x.abs() <= normal.z.abs() {
-            Vector3::x()
-        } else if normal.y.abs() <= normal.z.abs() {
-            Vector3::y()
-        } else {
-            Vector3::z()
-        };
-        let u = normal.cross(&seed).normalize();
+        // The plot's horizontal runs along the plane's shortest lattice
+        // vector (of equal ones the first: a before b before c), so (001)
+        // looks as the XY slice does.
+        let [h, k, l] = hkl;
+        let reach = hkl.iter().map(|x| x.abs()).max().unwrap_or(1).min(6);
+        let mut steps = vec![[k, -h, 0], [l, 0, -h], [0, l, -k]];
+        for x in (-reach..=reach).rev() {
+            for y in (-reach..=reach).rev() {
+                steps.extend((-reach..=reach).rev().map(|z| [x, y, z]).filter(|s| h * s[0] + k * s[1] + l * s[2] == 0));
+            }
+        }
+        let mut u = Vector3::zeros();
+        for s in steps.iter().filter(|s| **s != [0; 3]) {
+            // Written with its first index positive.
+            let sign = s.iter().find(|x| **x != 0).map_or(1, |x| x.signum()) as f64;
+            let r = to_cart * Vector3::new(s[0] as f64, s[1] as f64, s[2] as f64) * sign;
+            let (new, old) = (r.norm(), u.norm());
+            // Equal lengths (to 1 %, for relaxed cells): an axis before a
+            // diagonal, a before b.
+            let rank = |r: &Vector3<f64>| {
+                let f = (to_frac * r).map(|x| x.round() as i32);
+                (f.iter().filter(|x| **x == 0).count(), f.x, f.y)
+            };
+            if old == 0.0 || new < 0.99 * old || (new < 1.01 * old && rank(&r) > rank(&u)) {
+                u = r;
+            }
+        }
+        // Exactly in the plane, whatever the rounding.
+        let u = (u - normal * u.dot(&normal)).normalize();
         let v = normal.cross(&u);
 
         let corner = |i: usize| to_cart * Vector3::new((i & 1) as f64, (i >> 1 & 1) as f64, (i >> 2 & 1) as f64);
@@ -464,6 +504,7 @@ pub fn extract_slice_hkl(
         y_label: "v (Å)".to_string(),
         x_extent_ang: plane.size.0,
         y_extent_ang: plane.size.1,
+        edges: [(plane.size.0, 0.0), (0.0, plane.size.1)],
         plane_annotation: format!("({}{}{}) offset = {:.3}", hkl[0], hkl[1], hkl[2], offset),
         cell_boundary_uv,
     })
@@ -478,24 +519,12 @@ pub fn project_atoms_hkl(
     offset: f64,
     tolerance_ang: f64,
 ) -> Vec<ProjectedAtom> {
-    const ON_FACE: f64 = 1e-4;
     let Some(plane) = HklPlane::new(&chgcar.lattice, hkl, offset) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for atom in &chgcar.atoms {
-        // Each coordinate's values inside the closed cell.
-        let inside = |x: f64| -> Vec<f64> {
-            let x = x.rem_euclid(1.0);
-            if x < ON_FACE {
-                vec![x, x + 1.0]
-            } else if x > 1.0 - ON_FACE {
-                vec![x - 1.0, x]
-            } else {
-                vec![x]
-            }
-        };
-        let [fx, fy, fz] = atom.frac_coords.map(inside);
+        let [fx, fy, fz] = atom.frac_coords.map(in_closed_cell);
         for &x in &fx {
             for &y in &fy {
                 for &z in &fz {
@@ -835,6 +864,29 @@ mod tests {
         let c = peak(CELLS[0], [0.0; 3]);
         assert_eq!(project_atoms_hkl(&c, [0, 0, 1], 0.0, 0.01).len(), 4);
         assert_eq!(project_atoms_hkl(&c, [0, 0, 1], 1.0, 0.01).len(), 4);
+    }
+
+    /// (001) is the XY slice, whatever the cell: the same edges, the cell's
+    /// outline at its own angle, and atoms at the same distances.
+    #[test]
+    fn the_same_plane_has_the_same_shape_in_both_modes() {
+        for lattice in CELLS {
+            let c = peak(lattice, [0.3, 0.2, 0.5]);
+            let xy = extract_slice(&c, DensityChannel::Total, SlicePlane::XY, 0.5, false).unwrap();
+            let hkl = extract_slice_hkl(&c, DensityChannel::Total, [0, 0, 1], 0.5, false).unwrap();
+            let [a, b] = xy.edges;
+            assert!((a.0 - lattice_length(&lattice, 0)).abs() < 1e-9 && a.1 == 0.0);
+            assert!((b.0.hypot(b.1) - lattice_length(&lattice, 1)).abs() < 1e-9);
+            // The outline's corners, Å, from the one the origin is at.
+            let at = |p: &(f64, f64)| (p.0 * hkl.x_extent_ang, p.1 * hkl.y_extent_ang);
+            let corners: Vec<(f64, f64)> = hkl.cell_boundary_uv.iter().map(at).collect();
+            assert_eq!(corners.len(), 4);
+            // Not only the same shape: one side level, as in the XY slice.
+            assert!(corners.iter().any(|p| corners.iter().any(|q| (p.0 - q.0 - a.0).abs() < 0.01 && (p.1 - q.1).abs() < 0.01)));
+            let has = |p: (f64, f64)| corners.iter().any(|q| (p.0 - q.0).hypot(p.1 - q.1) < 0.01);
+            let origin = corners.iter().find(|o| [a, b, (a.0 + b.0, b.1)].iter().all(|e| has((o.0 + e.0, o.1 + e.1))));
+            assert!(origin.is_some(), "{lattice:?}: outline {corners:?}, edges {:?}", xy.edges);
+        }
     }
 
     #[test]

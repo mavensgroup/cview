@@ -10,8 +10,10 @@ The window has two pages, chosen at the top: **Slice (2D)** and **3D Isosurface*
 The Slice page uses a high-precision 2D slice extraction technique coupled with a **marching squares** algorithm for isoline generation.
 
 Slices can be defined in two ways:
-1.  **Crystallographic Planes**: Fast slicing perpendicular to the primary lattice vectors (XY, XZ, YZ planes) at a specific fractional coordinate. Between two grid planes the values are interpolated.
-2.  **Miller Planes**: General slicing along any $(hkl)$ index. The internal engine interpolates the 3D grid data onto the specified arbitrary plane. Atoms within the tolerance of the plane are drawn on it; one on a face, edge or corner of the cell appears at each of its images there.
+1.  **Crystallographic Planes**: Fast slicing perpendicular to the primary lattice vectors (XY, XZ, YZ planes) at a specific fractional coordinate. Between two grid planes the values are interpolated. The face is drawn at the cell's own angle: the horizontal axis runs along the first lattice vector and the vertical one is perpendicular to it.
+2.  **Miller Planes**: General slicing along any $(hkl)$ index. The internal engine interpolates the 3D grid data onto the specified arbitrary plane. Atoms within the tolerance of the plane are drawn on it; one on a face, edge or corner of the cell appears at each of its images there. The horizontal axis runs along the plane's shortest lattice vector, so $(001)$ looks the same as the XY plane.
+
+Both kinds are drawn to scale: one Å is as long down as across, in the window and in exported figures.
 
 
 

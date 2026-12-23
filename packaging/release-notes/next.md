@@ -22,6 +22,10 @@
 - **Charge density, XY / XZ / YZ slices:** the slice was the grid plane below
   the chosen position, and was stretched by one grid step against its atoms
   and axes.
+- **Charge density slices are drawn to scale:** they were stretched to fill
+  the window, and oblique cells (hexagonal, for example) were drawn as
+  rectangles, so round atoms looked like ellipses. Miller planes are now
+  turned so that a lattice vector lies level.
 - **Non-collinear `CHGCAR`:** the magnetization shown was m_x; it is now the
   component along the spin axis.
 - **Void analysis:** the largest sphere could be too small by several

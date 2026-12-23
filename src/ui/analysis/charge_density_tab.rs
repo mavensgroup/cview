@@ -236,10 +236,31 @@ struct PlotLayout {
     plot_h: f64,
     cb_x: f64,
     cb_w: f64,
+    /// Pixels per Å, the same both ways, and the Å at the plot's corner.
+    scale: f64,
+    low: (f64, f64),
+    edges: [(f64, f64); 2],
 }
 
 impl PlotLayout {
-    fn compute(width: f64, height: f64, ps: &PlotStyle) -> Self {
+    /// Where the point at fractions (x, y) of the slice's edges is drawn.
+    fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        let [a, b] = self.edges;
+        (
+            self.plot_x + (x * a.0 + y * b.0 - self.low.0) * self.scale,
+            self.plot_y + (x * a.1 + y * b.1 - self.low.1) * self.scale,
+        )
+    }
+
+    /// The fractions of the slice's edges at a pixel of the plot area.
+    fn fractions(&self, px: f64, py: f64) -> (f64, f64) {
+        let [a, b] = self.edges;
+        let (u, v) = (px / self.scale + self.low.0, py / self.scale + self.low.1);
+        let det = a.0 * b.1 - a.1 * b.0;
+        ((u * b.1 - v * b.0) / det, (v * a.0 - u * a.1) / det)
+    }
+
+    fn compute(width: f64, height: f64, ps: &PlotStyle, slice: &DensitySlice) -> Self {
         // Scale margins proportionally to font sizes for publication quality.
         // Caps are generous so large (publication) fonts still get room and
         // labels are never clipped at the canvas edge.
@@ -260,6 +281,15 @@ impl PlotLayout {
         let plot_y = margin;
         let plot_w = (width - cb_w - label_w - margin * 2.0 - axis_margin_left - 6.0).max(10.0);
         let plot_h = (height - margin * 2.0 - axis_margin_bottom).max(10.0);
+        // One Å is as long down as across: the largest box of the slice's own
+        // shape that fits, in the middle of the room there is.
+        let [a, b] = slice.edges;
+        let span = |i: [f64; 4]| (i.into_iter().fold(f64::MAX, f64::min), i.into_iter().fold(f64::MIN, f64::max));
+        let ((x0, x1), (y0, y1)) = (span([0.0, a.0, b.0, a.0 + b.0]), span([0.0, a.1, b.1, a.1 + b.1]));
+        let scale = (plot_w / (x1 - x0).max(1e-6)).min(plot_h / (y1 - y0).max(1e-6));
+        let (w, h) = ((x1 - x0) * scale, (y1 - y0) * scale);
+        let (plot_x, plot_y) = (plot_x + 0.5 * (plot_w - w), plot_y + 0.5 * (plot_h - h));
+        let (plot_w, plot_h) = (w, h);
         let cb_x = plot_x + plot_w + 6.0;
         PlotLayout {
             plot_x,
@@ -268,8 +298,16 @@ impl PlotLayout {
             plot_h,
             cb_x,
             cb_w,
+            scale,
+            low: (x0, y0),
+            edges: slice.edges,
         }
     }
+}
+
+/// Whether the slice's edges meet at another angle than 90° (to 0.06°).
+fn is_oblique(slice: &DensitySlice) -> bool {
+    slice.edges[1].0.abs() > 1e-3 * slice.edges[1].1.abs()
 }
 
 fn draw_scene(
@@ -293,13 +331,17 @@ fn draw_scene(
     } else {
         PlotStyle::screen()
     };
-    let ly = PlotLayout::compute(width, height, &ps);
+    let ly = PlotLayout::compute(width, height, &ps, slice);
     let n_rows = slice.n_rows;
     let n_cols = slice.n_cols;
     let range = slice.data_max - slice.data_min;
 
     // ── Cell boundary clipping for HKL slices ──
-    let use_clip = clip_to_cell && slice.cell_boundary_uv.len() >= 3;
+    // An axis slice is the cell's own face: at its angle, which may be oblique.
+    let oblique = is_oblique(slice);
+    let face = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let outline: &[(f64, f64)] = if oblique { &face } else { &slice.cell_boundary_uv };
+    let use_clip = (clip_to_cell || oblique) && outline.len() >= 3;
     if use_clip {
         // Fill the plot area with a subtle background first, so the void
         // outside the polygon is gray (not harsh white) in exports.
@@ -314,21 +356,17 @@ fn draw_scene(
         // Now clip to the polygon for heatmap + isolines + atoms
         cr.save().ok();
         cr.new_path();
-        let (px, py) = (
-            ly.plot_x + slice.cell_boundary_uv[0].0 * ly.plot_w,
-            ly.plot_y + slice.cell_boundary_uv[0].1 * ly.plot_h,
-        );
-        cr.move_to(px, py);
-        for p in &slice.cell_boundary_uv[1..] {
-            cr.line_to(ly.plot_x + p.0 * ly.plot_w, ly.plot_y + p.1 * ly.plot_h);
+        for p in outline {
+            let (px, py) = ly.at(p.0, p.1);
+            cr.line_to(px, py);
         }
         cr.close_path();
         cr.clip();
     }
 
     // ── Heatmap via bilinear-interpolated ImageSurface ──
-    let pw = ly.plot_w as i32;
-    let ph = ly.plot_h as i32;
+    let pw = ly.plot_w.ceil() as i32;
+    let ph = ly.plot_h.ceil() as i32;
 
     if n_rows > 0 && n_cols > 0 && pw > 0 && ph > 0 {
         if let Ok(mut surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, pw, ph) {
@@ -338,8 +376,10 @@ fn draw_scene(
 
                 for py in 0..ph as usize {
                     for px in 0..pw as usize {
-                        let gx = (px as f64 / (pw - 1).max(1) as f64) * (n_cols - 1) as f64;
-                        let gy = (py as f64 / (ph - 1).max(1) as f64) * (n_rows - 1) as f64;
+                        // Outside an oblique face the clip hides the pixel.
+                        let (x, y) = ly.fractions(px as f64 + 0.5, py as f64 + 0.5);
+                        let gx = x.clamp(0.0, 1.0) * (n_cols - 1) as f64;
+                        let gy = y.clamp(0.0, 1.0) * (n_rows - 1) as f64;
 
                         let col0 = gx.floor() as usize;
                         let row0 = gy.floor() as usize;
@@ -396,8 +436,9 @@ fn draw_scene(
         cr.set_source_rgba(r, g, b, 0.85);
         cr.set_dash(&[dash_len, dash_gap], (i as f64) * 2.0);
         for &((x1, y1), (x2, y2)) in &iso.segments {
-            cr.move_to(ly.plot_x + x1 * ly.plot_w, ly.plot_y + y1 * ly.plot_h);
-            cr.line_to(ly.plot_x + x2 * ly.plot_w, ly.plot_y + y2 * ly.plot_h);
+            let ((x1, y1), (x2, y2)) = (ly.at(x1, y1), ly.at(x2, y2));
+            cr.move_to(x1, y1);
+            cr.line_to(x2, y2);
             let _ = cr.stroke();
         }
     }
@@ -408,14 +449,13 @@ fn draw_scene(
         cr.set_font_size(ps.font_atom_label);
         let atom_radius = if is_export { 8.0 } else { 6.0 };
         for atom in atoms {
-            let ax = ly.plot_x + atom.x * ly.plot_w;
-            let ay = ly.plot_y + atom.y * ly.plot_h;
+            let (ax, ay) = ly.at(atom.x, atom.y);
 
             // Clamp to plot area
-            if ax < ly.plot_x
-                || ax > ly.plot_x + ly.plot_w
-                || ay < ly.plot_y
-                || ay > ly.plot_y + ly.plot_h
+            if ax < ly.plot_x - 0.5
+                || ax > ly.plot_x + ly.plot_w + 0.5
+                || ay < ly.plot_y - 0.5
+                || ay > ly.plot_y + ly.plot_h + 0.5
             {
                 continue;
             }
@@ -457,13 +497,10 @@ fn draw_scene(
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
         }
         cr.set_line_width(if is_export { 2.0 } else { 1.5 });
-        let (px, py) = (
-            ly.plot_x + slice.cell_boundary_uv[0].0 * ly.plot_w,
-            ly.plot_y + slice.cell_boundary_uv[0].1 * ly.plot_h,
-        );
-        cr.move_to(px, py);
-        for p in &slice.cell_boundary_uv[1..] {
-            cr.line_to(ly.plot_x + p.0 * ly.plot_w, ly.plot_y + p.1 * ly.plot_h);
+        cr.new_path();
+        for p in outline {
+            let (px, py) = ly.at(p.0, p.1);
+            cr.line_to(px, py);
         }
         cr.close_path();
         let _ = cr.stroke();
@@ -485,6 +522,13 @@ fn draw_scene(
 }
 
 fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, ps: &PlotStyle) {
+    // The plot's vertical is perpendicular to its first axis; only in a
+    // right-angled cell is that the second one.
+    let y_label = if is_oblique(slice) {
+        format!("normal to {}", slice.x_label)
+    } else {
+        slice.y_label.clone()
+    };
     let (r, g, b) = ps.fg_color;
     cr.set_source_rgb(r, g, b);
     cr.set_font_size(ps.font_axis_label);
@@ -505,14 +549,14 @@ fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, 
     // Y-axis label (rotated) — centered alongside ticks
     cr.save().ok();
     let y_label_w = cr
-        .text_extents(&slice.y_label)
+        .text_extents(&y_label)
         .map(|te| te.width())
         .unwrap_or(0.0);
     let y_label_x = ly.plot_x - ps.tick_length - ps.font_tick_label * 2.4 - 6.0;
     let y_label_y = ly.plot_y + ly.plot_h * 0.5 + y_label_w * 0.5;
     cr.move_to(y_label_x, y_label_y);
     cr.rotate(-std::f64::consts::FRAC_PI_2);
-    let _ = cr.show_text(&slice.y_label);
+    let _ = cr.show_text(&y_label);
     cr.restore().ok();
 
     // Tick marks — 5 ticks along each axis
@@ -525,7 +569,7 @@ fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, 
 
         // X-axis ticks
         let tx = ly.plot_x + frac * ly.plot_w;
-        let val_x = frac * slice.x_extent_ang;
+        let val_x = ly.low.0 + frac * ly.plot_w / ly.scale;
         cr.move_to(tx, ly.plot_y + ly.plot_h);
         cr.line_to(tx, ly.plot_y + ly.plot_h + ps.tick_length);
         let _ = cr.stroke();
@@ -542,7 +586,7 @@ fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, 
 
         // Y-axis ticks
         let ty = ly.plot_y + frac * ly.plot_h;
-        let val_y = frac * slice.y_extent_ang;
+        let val_y = ly.low.1 + frac * ly.plot_h / ly.scale;
         cr.move_to(ly.plot_x - ps.tick_length, ty);
         cr.line_to(ly.plot_x, ty);
         let _ = cr.stroke();
@@ -644,7 +688,7 @@ fn write_slice_metadata(path: &std::path::Path, slice: &DensitySlice, what: &str
     // Hand-rolled JSON (no serde dep needed here); labels have no quotes/escapes.
     let json = format!(
         "{{\n  \"quantity\": \"{what}\",\n  \"unit\": \"{unit}\",\n  \"shape\": [{}, {}],\n  \"x_label\": \"{}\",\n  \"y_label\": \"{}\",\n  \
-         \"x_extent_ang\": {},\n  \"y_extent_ang\": {},\n  \"data_min\": {},\n  \
+         \"x_extent_ang\": {},\n  \"y_extent_ang\": {},\n  \"edges_ang\": [[{}, {}], [{}, {}]],\n  \"data_min\": {},\n  \
          \"data_max\": {},\n  \"plane\": \"{}\",\n  \"position_frac\": {},\n  \
          \"note\": \"data is row-major (n_rows, n_cols); extent = [0, x_extent_ang, 0, y_extent_ang] for imshow(origin='upper')\"\n}}\n",
         slice.n_rows,
@@ -653,6 +697,10 @@ fn write_slice_metadata(path: &std::path::Path, slice: &DensitySlice, what: &str
         slice.y_label.replace('"', "'"),
         slice.x_extent_ang,
         slice.y_extent_ang,
+        slice.edges[0].0,
+        slice.edges[0].1,
+        slice.edges[1].0,
+        slice.edges[1].1,
         slice.data_min,
         slice.data_max,
         slice.plane_annotation.replace('"', "'"),
