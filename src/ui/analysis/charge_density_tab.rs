@@ -236,13 +236,23 @@ struct PlotLayout {
     plot_h: f64,
     cb_x: f64,
     cb_w: f64,
+    /// Width of the colour bar's numbers.
+    cb_numbers: f64,
     /// Pixels per Å, the same both ways, and the Å at the plot's corner.
     scale: f64,
     low: (f64, f64),
     edges: [(f64, f64); 2],
+    /// Width and height not filled.
+    spare: (f64, f64),
 }
 
 impl PlotLayout {
+    /// `size` without the room that the slice's shape leaves empty.
+    fn page(size: (f64, f64), ps: &PlotStyle, slice: &DensitySlice) -> (f64, f64) {
+        let ly = Self::compute(size.0, size.1, ps, slice);
+        (size.0 - ly.spare.0, size.1 - ly.spare.1)
+    }
+
     /// Where the point at fractions (x, y) of the slice's edges is drawn.
     fn at(&self, x: f64, y: f64) -> (f64, f64) {
         let [a, b] = self.edges;
@@ -264,23 +274,26 @@ impl PlotLayout {
         // Scale margins proportionally to font sizes for publication quality.
         // Caps are generous so large (publication) fonts still get room and
         // labels are never clipped at the canvas edge.
-        let margin = (ps.font_axis_label * 1.1).clamp(12.0, 70.0);
-        let cb_w = (ps.font_colorbar * 2.2).clamp(22.0, 70.0);
-        // Rotated (vertical) colorbar labels span ~1.2x the font height plus the
-        // baseline gap; reserve enough so the value text never runs off the edge.
-        let label_w = (ps.font_colorbar * 1.6).clamp(22.0, 140.0);
+        // Half a tick number reaches past the plot's corners.
+        let margin = ps.font_tick_label * 0.7;
+        let cb_w = ps.font_colorbar * 1.2;
         // Bottom/left axis space is the exact stack of: tick marks + tick-number
         // height + axis-label height + small gaps. Computing it (rather than a
         // loose proportional clamp) keeps the axis label clear of the tick
         // numbers without leaving a large empty band below it.
-        let axis_margin_bottom = ps.tick_length + ps.font_tick_label + ps.font_axis_label + 18.0;
+        let axis_margin_bottom = ps.tick_length + ps.font_tick_label + ps.font_axis_label * 1.3 + 8.0;
         // Left also needs room for the (up to ~4-char) y tick numbers.
         let axis_margin_left =
-            ps.tick_length + ps.font_tick_label * 2.6 + ps.font_axis_label + 16.0;
+            ps.tick_length + ps.font_tick_label * 2.4 + ps.font_axis_label + 6.0;
         let plot_x = margin + axis_margin_left;
         let plot_y = margin;
-        let plot_w = (width - cb_w - label_w - margin * 2.0 - axis_margin_left - 6.0).max(10.0);
         let plot_h = (height - margin * 2.0 - axis_margin_bottom).max(10.0);
+        // The colour bar's numbers, as wide as they are, then its name.
+        let numbers = round_ticks(slice.data_min, slice.data_max, plot_h / (ps.font_colorbar * 2.0));
+        let longest = tick_texts(&numbers).iter().map(|t| t.chars().count()).max().unwrap_or(0);
+        let cb_numbers = longest as f64 * 0.62 * ps.font_colorbar;
+        let label_w = ps.tick_length * 0.6 + 3.0 + cb_numbers + ps.font_axis_label * 1.5;
+        let plot_w = (width - cb_w - label_w - margin * 2.0 - axis_margin_left - 8.0).max(10.0);
         // One Å is as long down as across: the largest box of the slice's own
         // shape that fits, in the middle of the room there is.
         let [a, b] = slice.edges;
@@ -289,8 +302,9 @@ impl PlotLayout {
         let scale = (plot_w / (x1 - x0).max(1e-6)).min(plot_h / (y1 - y0).max(1e-6));
         let (w, h) = ((x1 - x0) * scale, (y1 - y0) * scale);
         let (plot_x, plot_y) = (plot_x + 0.5 * (plot_w - w), plot_y + 0.5 * (plot_h - h));
+        let spare = (plot_w - w, plot_h - h);
         let (plot_w, plot_h) = (w, h);
-        let cb_x = plot_x + plot_w + 6.0;
+        let cb_x = plot_x + plot_w + 8.0;
         PlotLayout {
             plot_x,
             plot_y,
@@ -298,9 +312,11 @@ impl PlotLayout {
             plot_h,
             cb_x,
             cb_w,
+            cb_numbers,
             scale,
             low: (x0, y0),
             edges: slice.edges,
+            spare,
         }
     }
 }
@@ -310,6 +326,7 @@ fn is_oblique(slice: &DensitySlice) -> bool {
     slice.edges[1].0.abs() > 1e-3 * slice.edges[1].1.abs()
 }
 
+/// `raster`: heatmap pixels per unit of the canvas (1 on screen).
 fn draw_scene(
     cr: &cairo::Context,
     width: f64,
@@ -322,6 +339,7 @@ fn draw_scene(
     export_settings: Option<&crate::config::ExportPlotSettings>,
     clip_to_cell: bool,
     color_scheme: ColorScheme,
+    raster: f64,
 ) {
     let ps = if is_export {
         match export_settings {
@@ -343,15 +361,12 @@ fn draw_scene(
     let outline: &[(f64, f64)] = if oblique { &face } else { &slice.cell_boundary_uv };
     let use_clip = (clip_to_cell || oblique) && outline.len() >= 3;
     if use_clip {
-        // Fill the plot area with a subtle background first, so the void
-        // outside the polygon is gray (not harsh white) in exports.
-        if is_export {
-            cr.set_source_rgb(0.92, 0.92, 0.92);
-        } else {
+        // Outside the cell: a shade of its own on screen, the page in a figure.
+        if !is_export {
             cr.set_source_rgb(0.15, 0.15, 0.15);
+            cr.rectangle(ly.plot_x, ly.plot_y, ly.plot_w, ly.plot_h);
+            let _ = cr.fill();
         }
-        cr.rectangle(ly.plot_x, ly.plot_y, ly.plot_w, ly.plot_h);
-        let _ = cr.fill();
 
         // Now clip to the polygon for heatmap + isolines + atoms
         cr.save().ok();
@@ -365,8 +380,8 @@ fn draw_scene(
     }
 
     // ── Heatmap via bilinear-interpolated ImageSurface ──
-    let pw = ly.plot_w.ceil() as i32;
-    let ph = ly.plot_h.ceil() as i32;
+    let pw = (ly.plot_w * raster).ceil() as i32;
+    let ph = (ly.plot_h * raster).ceil() as i32;
 
     if n_rows > 0 && n_cols > 0 && pw > 0 && ph > 0 {
         if let Ok(mut surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, pw, ph) {
@@ -377,7 +392,7 @@ fn draw_scene(
                 for py in 0..ph as usize {
                     for px in 0..pw as usize {
                         // Outside an oblique face the clip hides the pixel.
-                        let (x, y) = ly.fractions(px as f64 + 0.5, py as f64 + 0.5);
+                        let (x, y) = ly.fractions((px as f64 + 0.5) / raster, (py as f64 + 0.5) / raster);
                         let gx = x.clamp(0.0, 1.0) * (n_cols - 1) as f64;
                         let gy = y.clamp(0.0, 1.0) * (n_rows - 1) as f64;
 
@@ -412,8 +427,15 @@ fn draw_scene(
                 }
             }
 
-            let _ = cr.set_source_surface(&surf, ly.plot_x, ly.plot_y);
+            // Only the plot's own area: the last pixels may reach past it.
+            cr.save().ok();
+            cr.rectangle(ly.plot_x, ly.plot_y, ly.plot_w, ly.plot_h);
+            cr.clip();
+            cr.translate(ly.plot_x, ly.plot_y);
+            cr.scale(1.0 / raster, 1.0 / raster);
+            let _ = cr.set_source_surface(&surf, 0.0, 0.0);
             let _ = cr.paint();
+            cr.restore().ok();
         }
     }
 
@@ -521,6 +543,39 @@ fn draw_scene(
     draw_colorbar(cr, &ly, slice, colormap, &ps);
 }
 
+/// Multiples of 1, 2 or 5 × 10ⁿ from `lo` to `hi`: at most `room` of them, and
+/// never more than seven.
+fn round_ticks(lo: f64, hi: f64, room: f64) -> Vec<f64> {
+    let least = (hi - lo) / room.clamp(1.0, 6.0);
+    if !(least.is_finite() && least > 0.0) {
+        return Vec::new();
+    }
+    let ten = 10f64.powf(least.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * ten).find(|s| *s >= least * (1.0 - 1e-9)).unwrap_or(10.0 * ten);
+    let slack = 1e-6 * step;
+    let first = ((lo - slack) / step).ceil() as i64;
+    let last = ((hi + slack) / step).floor() as i64;
+    (first..=last).map(|k| k as f64 * step).collect()
+}
+
+/// The numbers of `round_ticks`, with the decimals their step needs.
+fn tick_texts(ticks: &[f64]) -> Vec<String> {
+    let step = if ticks.len() > 1 { ticks[1] - ticks[0] } else { ticks.first().copied().unwrap_or(1.0).abs() };
+    let exponent = if step > 0.0 { (step.log10() + 1e-9).floor() as i32 } else { 0 };
+    ticks
+        .iter()
+        .map(|v| {
+            let plain = (-3..5).contains(&exponent);
+            let t = match (plain, v.abs() < 1e-9 * step) {
+                (true, zero) => format!("{:.*}", (-exponent).max(0) as usize, if zero { 0.0 } else { *v }),
+                (false, true) => "0".into(),
+                (false, false) => format!("{v:.0e}"),
+            };
+            t.replace('-', "\u{2212}")
+        })
+        .collect()
+}
+
 fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, ps: &PlotStyle) {
     // The plot's vertical is perpendicular to its first axis; only in a
     // right-angled cell is that the second one.
@@ -563,17 +618,14 @@ fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, 
     let (sr, sg, sb) = ps.fg_secondary;
     cr.set_font_size(ps.font_tick_label);
     cr.set_source_rgb(sr, sg, sb);
-    let n_ticks = 5usize;
-    for i in 0..=n_ticks {
-        let frac = i as f64 / n_ticks as f64;
-
-        // X-axis ticks
-        let tx = ly.plot_x + frac * ly.plot_w;
-        let val_x = ly.low.0 + frac * ly.plot_w / ly.scale;
+    // Round values, as many as there is room for.
+    let (low_x, low_y) = ly.low;
+    let xs = round_ticks(low_x, low_x + ly.plot_w / ly.scale, ly.plot_w / (ps.font_tick_label * 3.2));
+    for (val_x, tick_str) in xs.iter().zip(tick_texts(&xs)) {
+        let tx = ly.plot_x + (val_x - low_x) * ly.scale;
         cr.move_to(tx, ly.plot_y + ly.plot_h);
         cr.line_to(tx, ly.plot_y + ly.plot_h + ps.tick_length);
         let _ = cr.stroke();
-        let tick_str = format!("{:.1}", val_x);
         let tick_w = cr
             .text_extents(&tick_str)
             .map(|te| te.width())
@@ -583,20 +635,60 @@ fn draw_axis_labels(cr: &cairo::Context, ly: &PlotLayout, slice: &DensitySlice, 
             ly.plot_y + ly.plot_h + ps.tick_length + ps.font_tick_label + 2.0,
         );
         let _ = cr.show_text(&tick_str);
-
-        // Y-axis ticks
-        let ty = ly.plot_y + frac * ly.plot_h;
-        let val_y = ly.low.1 + frac * ly.plot_h / ly.scale;
+    }
+    let ys = round_ticks(low_y, low_y + ly.plot_h / ly.scale, ly.plot_h / (ps.font_tick_label * 2.5));
+    for (val_y, tick_str_y) in ys.iter().zip(tick_texts(&ys)) {
+        let ty = ly.plot_y + (val_y - low_y) * ly.scale;
         cr.move_to(ly.plot_x - ps.tick_length, ty);
         cr.line_to(ly.plot_x, ty);
         let _ = cr.stroke();
-        let tick_str_y = format!("{:.1}", val_y);
         let (tw_y, th_y) = cr
             .text_extents(&tick_str_y)
             .map(|te| (te.width(), te.height()))
             .unwrap_or((0.0, 0.0));
         cr.move_to(ly.plot_x - ps.tick_length - tw_y - 3.0, ty + th_y * 0.4);
         let _ = cr.show_text(&tick_str_y);
+    }
+}
+
+/// Save the slice as a figure: PDF for `*.pdf`, else PNG. `size` (pt) is the
+/// matplotlib style's figure size; the page is cut down to what the slice's
+/// shape leaves of it, so fonts are the points set in Preferences.
+fn export_slice(
+    path: &std::path::Path,
+    size: (f64, f64),
+    dpi: f64,
+    slice: &DensitySlice,
+    isolines: &[Isoline],
+    atoms: &[ProjectedAtom],
+    colormap: ColormapChoice,
+    cfg: &crate::config::ExportPlotSettings,
+    clip_to_cell: bool,
+    color_scheme: ColorScheme,
+) -> Result<(), String> {
+    let (w, h) = PlotLayout::page(size, &PlotStyle::export(cfg), slice);
+    let per_pt = dpi / 72.0;
+    let draw = |cr: &cairo::Context| -> Result<(), String> {
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.paint().map_err(|e| e.to_string())?;
+        draw_scene(cr, w, h, slice, isolines, atoms, colormap, true, Some(cfg), clip_to_cell, color_scheme, per_pt);
+        cr.status().map_err(|e| e.to_string())
+    };
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        let surf = cairo::PdfSurface::new(w, h, path).map_err(|e| e.to_string())?;
+        draw(&cairo::Context::new(&surf).map_err(|e| e.to_string())?)?;
+        surf.finish();
+        surf.status().map_err(|e| e.to_string())
+    } else {
+        let px = |x: f64| (x * per_pt).round() as i32;
+        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, px(w), px(h)).map_err(|e| e.to_string())?;
+        {
+            let cr = cairo::Context::new(&surf).map_err(|e| e.to_string())?;
+            cr.scale(per_pt, per_pt);
+            draw(&cr)?;
+        }
+        let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        surf.write_to_png(&mut file).map_err(|e| e.to_string())
     }
 }
 
@@ -617,7 +709,8 @@ fn draw_colorbar(
             ly.cb_x,
             ly.plot_y + i as f64 * step_h,
             ly.cb_w,
-            step_h + 1.0,
+            // Overlap the next strip, so no seam shows; not past the end.
+            (step_h + 1.0).min(ly.plot_h - i as f64 * step_h),
         );
         let _ = cr.fill();
     }
@@ -630,26 +723,26 @@ fn draw_colorbar(
     let (fr, fg, fb) = ps.fg_color;
     cr.set_source_rgb(fr, fg, fb);
     cr.set_font_size(ps.font_colorbar);
-    for (frac, value) in &[
-        (0.0f64, slice.data_max),
-        (0.5, (slice.data_min + slice.data_max) * 0.5),
-        (1.0, slice.data_min),
-    ] {
-        let label = fmt_val(*value);
-        let tw = cr.text_extents(&label).map(|te| te.width()).unwrap_or(0.0);
-        // Center the (rotated) label on the tick position, but keep the whole
-        // label inside the colorbar's vertical span so the top (max) and bottom
-        // (min) labels are not clipped at the canvas edge.
-        let center = (ly.plot_y + frac * ly.plot_h)
-            .clamp(ly.plot_y + tw * 0.5, ly.plot_y + ly.plot_h - tw * 0.5);
-        // Rotated label parallel to colorbar (vertical text reading bottom-to-top)
-        cr.save().ok();
-        cr.translate(ly.cb_x + ly.cb_w + ps.font_colorbar + 2.0, center + tw * 0.5);
-        cr.rotate(-std::f64::consts::FRAC_PI_2);
-        cr.move_to(0.0, 0.0);
+    let range = slice.data_max - slice.data_min;
+    let ticks = round_ticks(slice.data_min, slice.data_max, ly.plot_h / (ps.font_colorbar * 2.0));
+    let (right, tick) = (ly.cb_x + ly.cb_w, ps.tick_length * 0.6);
+    for (value, label) in ticks.iter().zip(tick_texts(&ticks)) {
+        let y = ly.plot_y + ly.plot_h * (slice.data_max - value) / range;
+        cr.move_to(right, y);
+        cr.line_to(right + tick, y);
+        let _ = cr.stroke();
+        cr.move_to(right + tick + 3.0, y + ps.font_colorbar * 0.36);
         let _ = cr.show_text(&label);
-        cr.restore().ok();
     }
+    // The name reads upwards beside the numbers.
+    cr.set_font_size(ps.font_axis_label);
+    let length = cr.text_extents(&slice.value_label).map_or(0.0, |e| e.width());
+    cr.save().ok();
+    cr.translate(right + tick + 3.0 + ly.cb_numbers + ps.font_axis_label * 1.1, ly.plot_y + 0.5 * (ly.plot_h + length));
+    cr.rotate(-std::f64::consts::FRAC_PI_2);
+    cr.move_to(0.0, 0.0);
+    let _ = cr.show_text(&slice.value_label);
+    cr.restore().ok();
 }
 
 /// Write a 2D row-major float64 grid as a NumPy `.npy` file (format v1.0).
@@ -708,17 +801,6 @@ fn write_slice_metadata(path: &std::path::Path, slice: &DensitySlice, what: &str
     );
     f.write_all(json.as_bytes())?;
     f.flush()
-}
-
-fn fmt_val(v: f64) -> String {
-    let abs = v.abs();
-    if abs == 0.0 {
-        "0".into()
-    } else if !(0.01..100.0).contains(&abs) {
-        format!("{:.2e}", v)
-    } else {
-        format!("{:.4}", v)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1383,6 +1465,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                     None,
                     st.show_3d_cell,
                     scheme,
+                    1.0,
                 );
                 // ── 3D inset overlay (bottom-left corner) ──
                 if st.show_3d_atoms || st.show_3d_cell {
@@ -2077,8 +2160,9 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 .map(|s| s.borrow().config.color_scheme)
                 .unwrap_or_default();
 
-            // Read export settings from app config (captured at build time)
-            // export_cfg is already read live above
+            // The figure's size is the plot style's, as for every other plot.
+            let spec = app_st.as_ref().map(|s| s.borrow().config.plot_style.clone()).unwrap_or_default();
+            let style = crate::ui::dos_window::load_style(&spec);
 
             let native = FileChooserNative::new(
                 Some("Export PNG / PDF"),
@@ -2102,62 +2186,10 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             native.connect_response(move |d, resp| {
                 if resp == ResponseType::Accept {
                     if let Some(path) = d.file().and_then(|f| f.path()) {
-                        let w = 1600.0f64;
-                        let h = 1200.0f64;
-                        let ext = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .unwrap_or("")
-                            .to_lowercase();
-
-                        if ext == "pdf" {
-                            if let Ok(surf) = cairo::PdfSurface::new(w, h, &path) {
-                                if let Ok(ctx) = cairo::Context::new(&surf) {
-                                    ctx.set_source_rgb(1.0, 1.0, 1.0);
-                                    ctx.rectangle(0.0, 0.0, w, h);
-                                    let _ = ctx.fill();
-                                    draw_scene(
-                                        &ctx,
-                                        w,
-                                        h,
-                                        &slice,
-                                        &isolines,
-                                        &atoms,
-                                        colormap,
-                                        true,
-                                        Some(&export_cfg),
-                                        clip_cell,
-                                        export_scheme,
-                                    );
-                                }
-                                surf.finish();
-                                crate::utils::console::log_info(&format!("Exported PDF: {}", path.display()));
-                            }
-                        } else if let Ok(surf) =
-                            cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32)
-                        {
-                            if let Ok(ctx) = cairo::Context::new(&surf) {
-                                ctx.set_source_rgb(1.0, 1.0, 1.0);
-                                ctx.rectangle(0.0, 0.0, w, h);
-                                let _ = ctx.fill();
-                                draw_scene(
-                                    &ctx,
-                                    w,
-                                    h,
-                                    &slice,
-                                    &isolines,
-                                    &atoms,
-                                    colormap,
-                                    true,
-                                    Some(&export_cfg),
-                                    clip_cell,
-                                    export_scheme,
-                                );
-                            }
-                            if let Ok(mut file) = std::fs::File::create(&path) {
-                                let _ = surf.write_to_png(&mut file);
-                                crate::utils::console::log_info(&format!("Exported PNG: {}", path.display()));
-                            }
+                        let (size, dpi) = (style.size_pt(), style.savefig_dpi.max(300.0));
+                        match export_slice(&path, size, dpi, &slice, &isolines, &atoms, colormap, &export_cfg, clip_cell, export_scheme) {
+                            Ok(()) => crate::utils::console::log_info(&format!("Saved {}", path.display())),
+                            Err(e) => crate::utils::console::log_error(&format!("Could not save {}: {e}", path.display())),
                         }
                     }
                 }
@@ -2340,4 +2372,47 @@ fn parse_thresholds(text: &glib::GString) -> Vec<f64> {
     s.split(',')
         .filter_map(|t| t.trim().parse::<f64>().ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticks_are_round_and_named_to_their_step() {
+        assert_eq!(tick_texts(&round_ticks(-2.8, 5.6, 6.0)), ["\u{2212}2", "0", "2", "4"]);
+        assert_eq!(tick_texts(&round_ticks(0.0, 1.0, 5.0)), ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"]);
+        assert_eq!(tick_texts(&round_ticks(0.0, 2.1e-5, 3.0)), ["0", "1e\u{2212}5", "2e\u{2212}5"]);
+        assert!(round_ticks(1.0, 1.0, 5.0).is_empty() && round_ticks(f64::NAN, 1.0, 5.0).is_empty());
+    }
+
+    /// The page is cut to the slice: both ways the plot fills it but for the
+    /// labels, and it stays within the style's size.
+    #[test]
+    fn a_figure_has_no_empty_bands() {
+        let ps = PlotStyle::export_default();
+        for edges in [[(5.0, 0.0), (0.0, 5.0)], [(3.0, 0.0), (0.0, 20.0)], [(20.0, 0.0), (-3.0, 5.0)]] {
+            let slice = DensitySlice {
+                data: vec![vec![0.0, 1.0]; 2],
+                n_rows: 2,
+                n_cols: 2,
+                data_min: 0.0,
+                data_max: 1.0,
+                plane: SlicePlane::XY,
+                position: 0.0,
+                x_label: "a".into(),
+                y_label: "b".into(),
+                x_extent_ang: 1.0,
+                y_extent_ang: 1.0,
+                plane_annotation: String::new(),
+                cell_boundary_uv: Vec::new(),
+                edges,
+                value_label: String::new(),
+            };
+            let (w, h) = PlotLayout::page((460.8, 345.6), &ps, &slice);
+            assert!(w <= 460.8 && h <= 345.6);
+            let ly = PlotLayout::compute(w, h, &ps, &slice);
+            assert!(ly.spare.0 < 12.0 && ly.spare.1 < 12.0, "{edges:?}: {:?} left over", ly.spare);
+        }
+    }
 }

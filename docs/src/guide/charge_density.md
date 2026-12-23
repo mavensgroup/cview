@@ -55,7 +55,7 @@ The software calculates $\\Delta\\rho(r) = \\rho_A(r) - \\rho_B(r)$ on the fly, 
 >CView utilizes Cairo for high-fidelity 2D rendering. When a slice is drawn, atoms near the slice plane are geometrically projected onto the 2D canvas, using standard CPK colors for easy chemical identification.
 
 ### Exporting
-Slices can be instantly exported as high-resolution `png` or `pdf` images directly from the visualization tab, complete with isolines, heatmaps, and atomic projections.
+Slices can be instantly exported as high-resolution `png` or `pdf` images directly from the visualization tab, complete with isolines, heatmaps, and atomic projections. The figure has the size of your plot style (**Preferences → Export / Plot**, as the DOS and band plots do), cut down to the shape of the slice, so the font sizes set there are true points when the figure goes into a paper at its own size. `png` files have at least 300 dpi. The colour bar names the quantity and its unit.
 
 The **Export Data (NumPy .npy)** action also saves the raw 2D slice as a float64 NumPy array with a JSON sidecar containing the quantity, its unit, the axis extents and labels. Its first and last rows and columns lie on the edges of the slice, so for an XY, XZ or YZ slice the last ones repeat the first (the periodic image).
 

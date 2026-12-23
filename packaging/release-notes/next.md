@@ -26,6 +26,10 @@
   the window, and oblique cells (hexagonal, for example) were drawn as
   rectangles, so round atoms looked like ellipses. Miller planes are now
   turned so that a lattice vector lies level.
+- **Exported charge density slices are ready to use:** they were a 22-inch
+  page with tiny labels and wide empty bands. Now the size comes from the plot
+  style, the page is cut to the slice, axes have round numbers, and the colour
+  bar names the quantity and its unit.
 - **Non-collinear `CHGCAR`:** the magnetization shown was m_x; it is now the
   component along the spin axis.
 - **Void analysis:** the largest sphere could be too small by several

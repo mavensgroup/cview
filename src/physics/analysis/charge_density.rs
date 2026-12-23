@@ -29,6 +29,26 @@ impl DensityChannel {
         }
     }
 
+    /// Symbol and unit of the values, for a colour bar.
+    pub fn value_label(&self, quantity: Quantity, normalize: bool) -> String {
+        let s = quantity.symbol();
+        let density = quantity == Quantity::Density;
+        let symbol = match self {
+            Self::Total => s.to_string(),
+            Self::SpinUp => format!("{s}↑"),
+            Self::SpinDown => format!("{s}↓"),
+            Self::Magnetization if density => "m".into(),
+            Self::Magnetization => format!("{s}↑ − {s}↓"),
+        };
+        let unit = match (density, *self == Self::Magnetization, normalize) {
+            (true, true, true) => "μB/Å³",
+            (true, true, false) => "μB",
+            (true, false, false) => "e",
+            _ => quantity.unit(),
+        };
+        if unit.is_empty() { symbol } else { format!("{symbol} ({unit})") }
+    }
+
     /// What the channel of a `quantity` holds, for titles.
     pub fn title(&self, quantity: Quantity, spin_polarized: bool) -> String {
         if quantity == Quantity::Density {
@@ -89,6 +109,8 @@ pub struct DensitySlice {
     /// along its rows. They meet at the cell's own angle, so that every
     /// direction is to scale.
     pub edges: [(f64, f64); 2],
+    /// What the values are, with their unit, e.g. "ρ (e/Å³)".
+    pub value_label: String,
     /// Plane description for annotation (e.g. "(001) z=0.50")
     pub plane_annotation: String,
     /// Cell boundary polygon in normalised [0,1] plot coordinates.
@@ -253,6 +275,7 @@ pub fn extract_slice(
         y_label: AXES[cy].to_string(),
         x_extent_ang: lattice_length(lat, cx),
         y_extent_ang: lattice_length(lat, cy),
+        value_label: channel.value_label(chgcar.quantity, normalize),
         edges: {
             let (a, b) = (lattice_vec(lat, cx), lattice_vec(lat, cy));
             let along = a.dot(&b) / a.norm();
@@ -504,6 +527,7 @@ pub fn extract_slice_hkl(
         y_label: "v (Å)".to_string(),
         x_extent_ang: plane.size.0,
         y_extent_ang: plane.size.1,
+        value_label: channel.value_label(chgcar.quantity, normalize),
         edges: [(plane.size.0, 0.0), (0.0, plane.size.1)],
         plane_annotation: format!("({}{}{}) offset = {:.3}", hkl[0], hkl[1], hkl[2], offset),
         cell_boundary_uv,
