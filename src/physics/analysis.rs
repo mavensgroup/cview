@@ -7,6 +7,7 @@ pub mod isosurface;
 pub mod volumetric;
 pub mod kpath;
 pub mod orbitals;
+pub mod profile;
 pub mod slice;
 pub mod spin_texture;
 pub mod symmetry;

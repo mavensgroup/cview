@@ -1,7 +1,7 @@
 // src/ui/analysis/charge_density_tab.rs
 //
 // The Charge Density window's page for 2D slices, and the controls it shares
-// with the 3D page (files, channel, difference). The figure is a
+// with the 3D and Profile pages (files, channel, difference). The figure is a
 // `rendering::slice_plot` in the user's matplotlib style: the canvas shows it
 // as Save Figure writes it, scaled to fit. Every control applies at once:
 // the hidden Update button reads them all.
@@ -85,7 +85,9 @@ impl ChargeDensityState {
         self.slice = self.cut();
     }
 
-    fn cut(&mut self) -> Option<Result<Slice, String>> {
+    /// The values of the channel chosen (or their difference) and what they
+    /// are; None without a file.
+    pub fn source(&mut self) -> Option<Result<(Rc<Field>, Subject), String>> {
         let a = self.chgcar_a.as_ref()?;
         let place = |v: Option<&Vec<f64>>| v.map_or(0, |v| v.as_ptr() as usize);
         let b = self.chgcar_b.as_ref().filter(|_| self.difference_mode);
@@ -111,7 +113,6 @@ impl ChargeDensityState {
                 }
             }
         };
-        self.field = Some((key, field.clone()));
         let about = Subject {
             quantity: a.quantity,
             channel: self.channel,
@@ -120,8 +121,23 @@ impl ChargeDensityState {
             spin_polarized: a.spin_polarized,
             source: self.path_a.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
         };
+        self.field = Some((key, field.clone()));
+        Some(Ok((field, about)))
+    }
+
+    fn cut(&mut self) -> Option<Result<Slice, String>> {
+        let (field, about) = match self.source()? {
+            Ok(x) => x,
+            Err(e) => return Some(Err(e)),
+        };
+        let a = self.chgcar_a.as_ref()?;
         let scheme = self.scheme;
         Some(slice_plot::build(&field, &a.atoms, &about, &self.view, &|e| get_element_color(e, scheme), &self.style))
+    }
+
+    /// The plot style and its name.
+    pub fn plot_style(&self) -> (&Style, &str) {
+        (&self.style, &self.style_spec)
     }
 
     fn shown(&self) -> Option<&Slice> {
@@ -522,6 +538,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     stack.add_titled(&slice_page, Some("slice"), "Slice (2D)");
     let parts3d = super::charge_density_3d::build(state.clone(), scheme);
     stack.add_titled(&parts3d.page, Some("iso3d"), "3D Isosurface");
+    let profile = super::charge_density_profile::build(state.clone());
+    stack.add_titled(&profile.page, Some("profile"), "Profile (1D)");
     let switcher = gtk4::StackSwitcher::new();
     switcher.set_stack(Some(&stack));
     switcher.set_halign(Align::Center);
@@ -534,6 +552,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     let bottom_stack = gtk4::Stack::new();
     bottom_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
     bottom_stack.add_named(&parts3d.bottom, Some("iso3d"));
+    bottom_stack.add_named(&profile.bottom, Some("profile"));
     left_pane.append(&bottom_stack);
 
     let status_label = Label::new(Some("No volumetric file loaded."));
@@ -779,6 +798,9 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
     let names_dd = gtk4::DropDown::from_strings(&["None", "Element", "Element and number"]);
     names_dd.set_selected(1);
     right_pane.append(&named("Names", names_dd.upcast_ref()));
+    let check_bonds = CheckButton::with_label("Bonds between them");
+    check_bonds.set_tooltip_text(Some("Between atoms shown, at VESTA's default bond lengths"));
+    right_pane.append(&check_bonds);
     let tol_spin = SpinButton::with_range(0.01, 5.0, 0.05);
     tol_spin.set_digits(2);
     tol_spin.set_value(SliceView::default().tolerance);
@@ -1256,8 +1278,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         let (spin_h, spin_k, spin_l, atoms_entry) = (spin_h.clone(), spin_k.clone(), spin_l.clone(), atoms_entry.clone());
         let (hkl_box, atoms_box) = (hkl_box.clone(), atoms_box.clone());
         let (radio_up, radio_down, radio_mag) = (radio_up.clone(), radio_down.clone(), radio_mag.clone());
-        let (check_diff, check_normalize, check_map, check_values, check_atoms) =
-            (check_diff.clone(), check_normalize.clone(), check_map.clone(), check_values.clone(), check_atoms.clone());
+        let (check_diff, check_normalize, check_map, check_values, check_atoms, check_bonds) =
+            (check_diff.clone(), check_normalize.clone(), check_map.clone(), check_values.clone(), check_atoms.clone(), check_bonds.clone());
         let (cmap_dd, scale_dd, min_entry, max_entry) = (cmap_dd.clone(), scale_dd.clone(), min_entry.clone(), max_entry.clone());
         let (adj_iso, iso_count_label, spacing_dd, iso_entry) = (adj_iso.clone(), iso_count_label.clone(), spacing_dd.clone(), iso_entry.clone());
         let (line_dd, width_spin, names_dd, tol_spin) = (line_dd.clone(), width_spin.clone(), names_dd.clone(), tol_spin.clone());
@@ -1307,6 +1329,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 level_labels: check_values.is_active(),
                 atoms: check_atoms.is_active(),
                 names: [AtomNames::None, AtomNames::Element, AtomNames::Numbered][names_dd.selected().min(2) as usize],
+                bonds: check_bonds.is_active(),
                 tolerance: tol_spin.value(),
             };
             s.recompute();
@@ -1335,7 +1358,7 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
                 }
             });
         }
-        for c in [&check_normalize, &check_atoms, &check_map, &check_values] {
+        for c in [&check_normalize, &check_atoms, &check_map, &check_values, &check_bonds] {
             let apply = apply.clone();
             c.connect_toggled(move |_| apply());
         }
@@ -1379,6 +1402,16 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         check_diff.connect_toggled(move |_| apply());
     }
 
+    // The profile reads the same data, after the handler above has set them.
+    {
+        let (refresh, stack) = (profile.refresh.clone(), stack.downgrade());
+        btn_update.connect_clicked(move |_| {
+            if stack.upgrade().and_then(|s| s.visible_child_name()).is_some_and(|n| n == "profile") {
+                refresh();
+            }
+        });
+    }
+
     // Save the figure, its script or its data.
     for (button, title, ext) in [
         (&btn_export, "Save Figure", "pdf"),
@@ -1414,8 +1447,8 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         });
     }
 
-    // In 3D mode the right pane keeps the shared sections (files, channel,
-    // Update Plot) and swaps the slice controls for the 3D ones.
+    // Off the slice page the right pane keeps the shared sections (files,
+    // channel, Update Plot) and swaps the slice controls for the page's.
     {
         let shared: Vec<gtk4::Widget> = vec![
             lbl_files.clone().upcast(),
@@ -1433,22 +1466,30 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
         let controls = parts3d.controls.clone();
         right_pane.insert_child_after(&controls, Some(&ch_box));
         controls.set_visible(false);
+        let of_profile = profile.controls.clone();
+        right_pane.insert_child_after(&of_profile, Some(&ch_box));
+        of_profile.set_visible(false);
         let mut only_2d: Vec<gtk4::Widget> = Vec::new();
         let mut child = right_pane.first_child();
         while let Some(w) = child {
-            if !shared.contains(&w) && w != controls.clone().upcast::<gtk4::Widget>() {
+            if !shared.contains(&w) && w != controls.clone().upcast::<gtk4::Widget>() && w != of_profile.clone().upcast::<gtk4::Widget>() {
                 only_2d.push(w.clone());
             }
             child = w.next_sibling();
         }
         let bottom_stack = bottom_stack.clone();
+        let refresh = profile.refresh.clone();
         stack.connect_visible_child_name_notify(move |s| {
-            let is_3d = s.visible_child_name().is_some_and(|n| n == "iso3d");
-            bottom_stack.set_visible_child_name(if is_3d { "iso3d" } else { "slice" });
+            let page = s.visible_child_name().map_or("slice".to_string(), |n| n.to_string());
+            bottom_stack.set_visible_child_name(&page);
             for w in &only_2d {
-                w.set_visible(!is_3d);
+                w.set_visible(page == "slice");
             }
-            controls.set_visible(is_3d);
+            controls.set_visible(page == "iso3d");
+            of_profile.set_visible(page == "profile");
+            if page == "profile" {
+                refresh();
+            }
         });
     }
 
@@ -1488,7 +1529,24 @@ pub fn build_with(app_state: Option<Rc<RefCell<crate::state::AppState>>>, initia
             if option("mag").is_some() {
                 radio_mag.set_active(true);
             }
-            snapshot_when_drawn(&root, &state, out.into());
+            check_bonds.set_active(option("bonds").is_some());
+            // "profile", "profile=1" (along b), "line=1,4", "smooth=3.1".
+            let wanted = option("profile");
+            let of_page = (wanted.is_some() || option("line").is_some()).then(|| profile.handle.clone());
+            if let Some(h) = &of_page {
+                stack.set_visible_child_name("profile");
+                if let Some(a) = wanted.and_then(|v| v.parse().ok()) {
+                    h.along.set_selected(a);
+                }
+                if let Some(v) = option("line") {
+                    h.atoms.set_text(&v);
+                    h.along.set_selected(3);
+                }
+                if let Some(v) = option("smooth").and_then(|v| v.parse().ok()) {
+                    h.smooth.set_value(v);
+                }
+            }
+            snapshot_when_drawn(&root, &state, of_page, out.into());
         }
         if let Some(out) = std::env::var_os("CVIEW_CD_FIGURE") {
             stack.set_visible_child_name("iso3d");
@@ -1552,8 +1610,14 @@ pub fn chgcar_chooser(parent: Option<&gtk4::Window>) -> FileChooserNative {
 /// slice as Save Figure (`out.fig.pdf`) and Matplotlib Script (`out.fig.py`)
 /// write it, and quits. The view sets controls: face (0-4, entry of Plane),
 /// hkl, atoms, at, area, scale, spacing, names (menu entries from 0), levels,
-/// values, nomap, mag, inset.
-fn snapshot_when_drawn(root: &Box, state: &Rc<RefCell<ChargeDensityState>>, out: std::path::PathBuf) {
+/// values, nomap, mag, inset, bonds; profile, line and smooth show the Profile
+/// page and save that instead.
+fn snapshot_when_drawn(
+    root: &Box,
+    state: &Rc<RefCell<ChargeDensityState>>,
+    profile: Option<super::charge_density_profile::Handle>,
+    out: std::path::PathBuf,
+) {
     let (root, state) = (root.downgrade(), state.clone());
     let mut waited = 0;
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
@@ -1562,12 +1626,18 @@ fn snapshot_when_drawn(root: &Box, state: &Rc<RefCell<ChargeDensityState>>, out:
             return gtk4::glib::ControlFlow::Continue;
         }
         if let Some(w) = root.upgrade().and_then(|r| r.root()).and_then(|r| r.downcast::<gtk4::Window>().ok()) {
+            let window = crate::ui::trajectory_player::save_window_png(&w, &out);
             let s = state.borrow();
-            let saved = crate::ui::trajectory_player::save_window_png(&w, &out)
+            let saved = match &profile {
+                Some(h) => window.and_then(|_| {
+                    ["pdf", "png", "py", "csv"].iter().try_for_each(|ext| h.save(&out.with_extension(format!("fig.{ext}")), ext))
+                }),
+                None => window
                 .and_then(|_| save_slice(&s, &out.with_extension("fig.pdf"), "pdf"))
                 .and_then(|_| save_slice(&s, &out.with_extension("fig.png"), "png"))
                 .and_then(|_| save_slice(&s, &out.with_extension("fig.py"), "py"))
-                .and_then(|_| save_slice(&s, &out.with_extension("fig.npy"), "npy"));
+                .and_then(|_| save_slice(&s, &out.with_extension("fig.npy"), "npy")),
+            };
             match saved {
                 Ok(()) => console::log_info(&format!("Saved {}", out.display())),
                 Err(e) => console::log_error(&format!("Could not save {}: {e}", out.display())),

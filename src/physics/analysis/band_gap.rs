@@ -78,6 +78,16 @@ fn split_by_count(r: &[Vec<(f64, f64)>], n: usize) -> Option<Vec<usize>> {
     (all[n].0 > top + SAME).then(|| (0..r.len()).map(|s| all[..n].iter().filter(|b| b.2 == s).count()).collect())
 }
 
+/// Top of the filled and bottom of the empty bands from each band's range
+/// (`[spin][band]`), when `electrons` fill whole bands with a gap above.
+pub fn edges(r: &[Vec<(f64, f64)>], electrons: f64, two_per_band: bool) -> Option<(f64, f64)> {
+    let n = if two_per_band { 0.5 * electrons } else { electrons };
+    let filled = ((n - n.round()).abs() < 0.02).then(|| split_by_count(r, n.round() as usize)).flatten()?;
+    let top = r.iter().zip(&filled).flat_map(|(b, n)| &b[..*n]).fold(f64::NEG_INFINITY, |m, b| m.max(b.1));
+    let bottom = r.iter().zip(&filled).flat_map(|(b, n)| &b[*n..]).fold(f64::INFINITY, |m, b| m.min(b.0));
+    Some((top, bottom))
+}
+
 /// Filled bands of one spin when no band crosses `ef`.
 fn split_at(r: &[(f64, f64)], ef: f64) -> Option<usize> {
     let n = r.iter().filter(|b| 0.5 * (b.0 + b.1) < ef).count();

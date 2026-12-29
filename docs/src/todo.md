@@ -14,7 +14,8 @@ In this order:
 - [x] **Fermi surfaces** from BXSF files, cut at the Brillouin zone, by band or
   Fermi velocity, both spins, with electron count and moment.
 - [ ] Phonon mode animation.
-- [ ] Planar-averaged potential and work function of slabs, from `LOCPOT`.
+- [x] **Planar-averaged potential and work function** of slabs; profiles of any
+  density, also between two atoms.
 
 ## Building and editing structures
 

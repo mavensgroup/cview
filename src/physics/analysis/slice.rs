@@ -53,6 +53,18 @@ impl Field {
         Some(Field { data, n, to_cart, to_frac, sorted })
     }
 
+    /// The mean over each grid plane across lattice direction `axis`.
+    pub fn plane_means(&self, axis: usize) -> Vec<f64> {
+        let stride = [1, self.n[0], self.n[0] * self.n[1]][axis];
+        let mut sum = vec![0.0; self.n[axis]];
+        for (i, v) in self.data.iter().enumerate() {
+            sum[i / stride % self.n[axis]] += v;
+        }
+        let each = (self.data.len() / self.n[axis]) as f64;
+        sum.iter_mut().for_each(|s| *s /= each);
+        sum
+    }
+
     /// The value below which the fraction `q` of the cell lies.
     pub fn quantile(&self, q: f64) -> f64 {
         self.sorted[((self.sorted.len() - 1) as f64 * q.clamp(0.0, 1.0)).round() as usize]

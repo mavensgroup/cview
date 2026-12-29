@@ -710,7 +710,7 @@ fn find_xml_in(dirs: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Read E_F (or highest occupied level) from `*.dos` or `pw.x` outputs in `dirs`.
-fn find_sidecar_fermi(dirs: &[PathBuf]) -> Option<(f64, String, bool)> {
+pub(crate) fn find_sidecar_fermi(dirs: &[PathBuf]) -> Option<(f64, String, bool)> {
     // 1. `pw.x` output (`nscf.out` preferred over `scf.out`, newest first).
     let mut outs: Vec<(bool, std::time::SystemTime, PathBuf, f64, bool)> = Vec::new();
     for dir in dirs {

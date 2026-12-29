@@ -9,7 +9,11 @@
 //     output_format = 5, Wannier90, XCrySDen)
 //   - Gaussian Cube `*.cube` / `*.cub` (QE `pp.x` output_format = 6, CP2K,
 //     GPAW, ORCA, Gaussian, FHI-aims)
-//   - Quantum ESPRESSO `pp.x` intermediate `filplot` (all `ibrav` values)
+//   - Quantum ESPRESSO `pp.x` intermediate `filplot` (all `ibrav` values):
+//     its `plot_num` tells a potential (in Ry) or ELF from a density
+//
+// A Cube or XSF does not say what it holds: a density, unless its name says
+// potential or ELF (`named_quantity`).
 //
 // Densities are converted into `ChgcarData` (lattice in Å, Fortran x-fastest
 // grid order, values stored as `density_e_per_ang3 * cell_volume_ang3` so
@@ -351,11 +355,11 @@ pub fn compatible_grid(a: &ChgcarData, b: &ChgcarData) -> bool {
 /// Parse a single volumetric file without auto-pairing companion spin files.
 pub fn parse_single(path: &str) -> io::Result<ChgcarData> {
     if is_xsf_volumetric(path) {
-        parse_xsf(path)
+        parse_xsf(path).map(|d| as_named(d, path))
     } else if is_qe_filplot(path) {
         parse_qe_filplot(path)
     } else if is_cube(path) {
-        parse_cube(path)
+        parse_cube(path).map(|d| as_named(d, path))
     } else {
         chgcar::parse(path)
     }
@@ -376,11 +380,17 @@ pub fn parse_with_meta(path: &str) -> io::Result<LoadedVolumetric> {
         return Ok(pair_qe_filplot(std::path::Path::new(path), data, plot_num));
     }
     if is_xsf_volumetric(path) {
-        let data = parse_xsf(path)?;
+        let data = as_named(parse_xsf(path)?, path);
+        if data.quantity != Quantity::Density {
+            return Ok(LoadedVolumetric { data, paired_path: None, prefer_magnetization: false });
+        }
         return Ok(pair_named_sibling(std::path::Path::new(path), data, parse_xsf));
     }
     if is_cube(path) {
-        let data = parse_cube(path)?;
+        let data = as_named(parse_cube(path)?, path);
+        if data.quantity != Quantity::Density {
+            return Ok(LoadedVolumetric { data, paired_path: None, prefer_magnetization: false });
+        }
         return Ok(pair_named_sibling(std::path::Path::new(path), data, parse_cube));
     }
     let data = chgcar::parse(path)?;
@@ -388,7 +398,7 @@ pub fn parse_with_meta(path: &str) -> io::Result<LoadedVolumetric> {
 }
 
 /// Fast header-only read of `plot_num` from a QE `pp.x` `filplot` file.
-fn qe_filplot_plot_num(path: &std::path::Path) -> Option<i32> {
+pub(crate) fn qe_filplot_plot_num(path: &std::path::Path) -> Option<i32> {
     let f = std::fs::File::open(path).ok()?;
     let mut lines = io::BufReader::new(f).lines();
     let _title = lines.next()?.ok()?;
@@ -414,6 +424,56 @@ fn qe_filplot_plot_num(path: &std::path::Path) -> Option<i32> {
         return None;
     }
     tg[3].parse::<i32>().ok()
+}
+
+/// What `pp.x` wrote under `plot_num`, and what its values are multiplied by
+/// to be eV (potentials are in Ry) or a pure number; None for a density.
+fn qe_quantity(plot_num: Option<i32>) -> Option<(Quantity, f64)> {
+    match plot_num? {
+        // V_bare + V_H + V_xc, the bare ionic one, V_bare + V_H, the sawtooth.
+        1 | 2 | 11 | 12 => Some((Quantity::Potential, crate::model::dos::RY_EV)),
+        8 => Some((Quantity::Elf, 1.0)),
+        _ => None,
+    }
+}
+
+/// What a Cube or XSF holds by its name, and the factor to eV of a
+/// potential, when the program that wrote it is known from its first lines.
+fn named_quantity(path: &str, head: &str) -> Option<(Quantity, f64)> {
+    let name = std::path::Path::new(path).file_name()?.to_string_lossy().to_lowercase();
+    if name.contains("elf") {
+        return Some((Quantity::Elf, 1.0));
+    }
+    let potential = ["vtot", "vhart", "v_hart", "potential", "locpot", ".pot", "_pot"].iter().any(|w| name.contains(w));
+    let head = head.to_lowercase();
+    let factor = if head.contains("pwscf") {
+        crate::model::dos::RY_EV
+    } else if head.contains("quickstep") || head.contains("cp2k") {
+        2.0 * crate::model::dos::RY_EV
+    } else {
+        return None;
+    };
+    potential.then_some((Quantity::Potential, factor))
+}
+
+/// `data`, read as a density, turned into what its file's name says.
+fn as_named(mut data: ChgcarData, path: &str) -> ChgcarData {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if let Ok(f) = std::fs::File::open(path) {
+        f.take(300).read_to_end(&mut head).ok();
+    }
+    let Some((quantity, factor)) = named_quantity(path, &String::from_utf8_lossy(&head)) else { return data };
+    // Undo electrons per bohr³ × volume.
+    let factor = factor * BOHR3_TO_ANG3 / data.cell_volume();
+    data.charge_total.iter_mut().for_each(|v| *v *= factor);
+    data.quantity = quantity;
+    crate::utils::console::log_info(&format!(
+        "{path}: read as {} by its name{}",
+        quantity.name(),
+        if quantity == Quantity::Potential { ", converted to eV" } else { "" }
+    ));
+    data
 }
 
 fn common_prefix_len(a: &str, b: &str) -> usize {
@@ -1127,16 +1187,17 @@ fn parse_qe_filplot_with_plotnum(text: &str) -> io::Result<(ChgcarData, Option<i
     if vol_ang3 < 1e-12 {
         return Err(bad("QE filplot: singular unit cell"));
     }
-    let vol_bohr3 = vol_ang3 / BOHR3_TO_ANG3;
+    // A density is stored times the cell's volume, anything else as it is.
+    let (quantity, factor) = qe_quantity(plot_num).unwrap_or((Quantity::Density, vol_ang3 / BOHR3_TO_ANG3));
 
     let charge_total = if (nr1x, nr2x, nr3x) == (nr1, nr2, nr3) {
-        raw.into_iter().take(npts_raw).map(|v| v * vol_bohr3).collect()
+        raw.into_iter().take(npts_raw).map(|v| v * factor).collect()
     } else {
         let mut out = Vec::with_capacity(nr1 * nr2 * nr3);
         for iz in 0..nr3 {
             for iy in 0..nr2 {
                 let base = (iz * nr2x + iy) * nr1x;
-                out.extend(raw[base..base + nr1].iter().map(|&v| v * vol_bohr3));
+                out.extend(raw[base..base + nr1].iter().map(|&v| v * factor));
             }
         }
         out
@@ -1147,7 +1208,7 @@ fn parse_qe_filplot_with_plotnum(text: &str) -> io::Result<(ChgcarData, Option<i
         ChgcarData {
             lattice,
             grid: [nr1, nr2, nr3],
-            quantity: Quantity::Density,
+            quantity,
             charge_total,
             charge_mag: None,
             spin_polarized: false,
@@ -1161,6 +1222,33 @@ fn parse_qe_filplot_with_plotnum(text: &str) -> io::Result<(ChgcarData, Option<i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_potential_and_elf_are_not_densities() {
+        let filplot = |plot_num: i32| {
+            format!(
+                " \n 2 1 1 2 1 1 1 1\n 1 {} 0 0 0 0 0\n 100.0 4.0 25.0 {plot_num}\n 1 Si 4.00\n 1 0.0 0.0 0.0 1\n 0.5 -1.0\n",
+                1.0 / BOHR_TO_ANG
+            )
+        };
+        let read = |n| parse_qe_filplot_str(&filplot(n)).unwrap();
+        let ry = crate::model::dos::RY_EV;
+        for n in [1, 11] {
+            let v = read(n);
+            assert_eq!((v.quantity, v.value_scale()), (Quantity::Potential, 1.0));
+            assert!((v.charge_total[0] - 0.5 * ry).abs() < 1e-12 && (v.charge_total[1] + ry).abs() < 1e-12);
+        }
+        assert_eq!((read(8).quantity, read(8).charge_total[0]), (Quantity::Elf, 0.5));
+        let rho = read(0);
+        assert_eq!(rho.quantity, Quantity::Density);
+        assert!((rho.normalized_total()[0] - 0.5 / BOHR3_TO_ANG3).abs() < 1e-9);
+        // Cubes: by name, and only from a program whose unit is known.
+        let named = |name: &str, head: &str| named_quantity(name, head).map(|q| (q.0, (q.1 / ry).round()));
+        assert_eq!(named("si.vtot.cube", "Cubefile created from PWScf calculation"), Some((Quantity::Potential, 1.0)));
+        assert_eq!(named("x-v_hartree-1_0.cube", "-Quickstep-"), Some((Quantity::Potential, 2.0)));
+        assert_eq!(named("x.elf.cube", "anything").map(|q| q.0), Some(Quantity::Elf));
+        assert_eq!((named("vtot.cube", "unknown program"), named("rho.cube", "PWSCF")), (None, None));
+    }
 
     #[test]
     fn xsf_strips_periodic_closing_plane_and_converts_units() {

@@ -77,6 +77,8 @@ pub struct SliceView {
     pub level_labels: bool,
     pub atoms: bool,
     pub names: AtomNames,
+    /// Bonds between the atoms shown (VESTA's default distances).
+    pub bonds: bool,
     /// How far from the plane an atom still shows, Å.
     pub tolerance: f64,
 }
@@ -99,6 +101,7 @@ impl Default for SliceView {
             level_labels: false,
             atoms: true,
             names: AtomNames::Element,
+            bonds: false,
             tolerance: 0.3,
         }
     }
@@ -305,22 +308,33 @@ pub fn build(
 
     let drawn = if v.scale == Scale::Log { samples.z.iter().map(|z| z.max(lo)).collect() } else { samples.z.clone() };
     let slack = 5e-3 * (hi - lo);
-    let marks = if v.atoms {
-        atoms_near(field, &frame, &rect, cell, atoms, v.tolerance)
-            .into_iter()
-            .map(|a| {
-                let element = &atoms[a.index].element;
-                let label = match v.names {
-                    AtomNames::None => String::new(),
-                    AtomNames::Element => element.clone(),
-                    AtomNames::Numbered => format!("{element}{}", a.index + 1),
-                };
-                AtomMark { x: a.x, y: a.y, color: colour_of(element), label, open: a.height.abs() > IN_PLANE }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let near = if v.atoms { atoms_near(field, &frame, &rect, cell, atoms, v.tolerance) } else { Vec::new() };
+    let mut bonds = Vec::new();
+    if v.bonds {
+        use crate::model::bonds::{default_rules, BondTable};
+        let elements: Vec<String> = atoms.iter().map(|a| a.element.clone()).collect();
+        let table = BondTable::from_rules(&default_rules(&elements, 1.15));
+        for (i, a) in near.iter().enumerate() {
+            for b in &near[..i] {
+                let d = ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.height - b.height).powi(2)).sqrt();
+                if table.bonded(&atoms[a.index].element, &atoms[b.index].element, d) {
+                    bonds.push(((b.x, b.y), (a.x, a.y)));
+                }
+            }
+        }
+    }
+    let marks: Vec<AtomMark> = near
+        .into_iter()
+        .map(|a| {
+            let element = &atoms[a.index].element;
+            let label = match v.names {
+                AtomNames::None => String::new(),
+                AtomNames::Element => element.clone(),
+                AtomNames::Numbered => format!("{element}{}", a.index + 1),
+            };
+            AtomMark { x: a.x, y: a.y, color: colour_of(element), label, open: a.height.abs() > IN_PLANE }
+        })
+        .collect();
 
     let mut provenance = vec![format!("{} from {}", about.channel.title(about.quantity, about.spin_polarized), about.source)];
     provenance.push(match v.plane {
@@ -366,6 +380,7 @@ pub fn build(
         outline: frame.outline.clone(),
         clip_to_outline: cell,
         atoms: marks,
+        bonds,
         aspect_equal: true,
         tight: true,
         provenance,

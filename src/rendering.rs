@@ -10,6 +10,7 @@ pub mod occupancy;
 pub mod painter;
 pub mod mpl_cmaps;
 pub mod plot;
+pub mod profile_plot;
 pub mod polyhedra;
 pub mod polyhedra_lighting;
 pub mod primitives;

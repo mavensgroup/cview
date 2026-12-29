@@ -195,6 +195,8 @@ const NAME_COVER: f64 = 0.1;
 /// Its edge, and the rim around the edge and the name.
 const ATOM_EDGE: f64 = 0.8;
 const HALO: f64 = 2.0;
+/// Width of a bond, pt.
+const BOND: f64 = 1.2;
 
 /// Text written upwards from a data point, such as the (h k l) of a
 /// diffraction peak.
@@ -254,6 +256,8 @@ pub struct Plot {
     /// Show the heatmap and contours only inside `outline`.
     pub clip_to_outline: bool,
     pub atoms: Vec<AtomMark>,
+    /// Bonds between them, in data coordinates.
+    pub bonds: Vec<((f64, f64), (f64, f64))>,
     /// A single map whose page is cut to its shape: the style's figure size
     /// is the most it takes, the colour bar is as high as the axes and
     /// beside them (matplotlib: a colour bar in `ax.inset_axes`, saved with
@@ -273,11 +277,11 @@ pub struct Plot {
     pub sideways: bool,
     /// Points marked by a dot (band edges).
     pub dots: Vec<(f64, f64)>,
-    pub gap: Option<GapMark>,
+    pub gaps: Vec<GapMark>,
 }
 
-/// The band gap in a band plot: from the valence band's top to the
-/// conduction band's bottom, with its size beside it.
+/// A step in energy and its size beside it: the band gap, from the valence
+/// band's top to the conduction band's bottom, or a work function.
 #[derive(Clone, Debug)]
 pub struct GapMark {
     pub from: (f64, f64),
@@ -1328,6 +1332,17 @@ fn atom_names(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) -> Vec<Optio
 
 fn draw_atoms(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
     cr.save().ok();
+    // Bonds, with a rim that shows on any colour of the map.
+    cr.set_line_cap(cairo::LineCap::Butt);
+    for (color, width) in [(st.figure_facecolor, BOND + HALO), (st.text_color, BOND)] {
+        mpl::set_color(cr, color);
+        cr.set_line_width(width);
+        for (a, b) in &p.bonds {
+            cr.move_to(f.x(a.0), f.y(a.1));
+            cr.line_to(f.x(b.0), f.y(b.1));
+        }
+        cr.stroke().ok();
+    }
     let r = atom_size(st) / 2.0;
     for a in &p.atoms {
         let (x, y) = (f.x(a.x), f.y(a.y));
@@ -1393,7 +1408,7 @@ fn draw_gap(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
     cr.set_line_cap(cairo::LineCap::Butt);
     cr.set_line_join(cairo::LineJoin::Miter);
     let lw = st.axes_linewidth.max(0.5);
-    if let Some(g) = &p.gap {
+    for g in &p.gaps {
         let (a, b) = ((f.x(g.from.0), f.y(g.from.1)), (f.x(g.to.0), f.y(g.to.1)));
         let length = (b.0 - a.0).hypot(b.1 - a.1);
         let shrink = 0.5 * DOT + 1.5;
@@ -2354,6 +2369,17 @@ fn script_map(s: &mut String, p: &Plot, st: &Style) {
             }
         }
     }
+    if !p.bonds.is_empty() {
+        let list: Vec<String> = p.bonds.iter().map(|(a, b)| format!("(({:.4}, {:.4}), ({:.4}, {:.4}))", a.0, a.1, b.0, b.1)).collect();
+        s.push_str(&format!(
+            "from matplotlib.patheffects import withStroke\n\nfor a, b in [{}]:\n\
+             \x20   ax.plot((a[0], b[0]), (a[1], b[1]), \"-\", lw={}, color=plt.rcParams[\"text.color\"], solid_capstyle=\"butt\", zorder=3,\n\
+             \x20           clip_on=False, path_effects=[withStroke(linewidth={}, foreground=plt.rcParams[\"figure.facecolor\"])])\n",
+            list.join(", "),
+            pyf(BOND),
+            pyf(BOND + HALO)
+        ));
+    }
     if !p.atoms.is_empty() {
         s.push_str("from matplotlib.patheffects import withStroke\n\natoms = [  # x, y, colour, name, its place, atom in the plane\n");
         let sides = drawn.as_ref().map(|(cr, f)| atom_names(cr, f, p, st)).unwrap_or_default();
@@ -2459,7 +2485,7 @@ fn script_ribbons(s: &mut String, sets: &[(usize, &Ribbon)], st: &Style) {
 
 /// The script's lines for the band edges and the gap.
 fn script_gap(s: &mut String, cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
-    if !p.dots.is_empty() || p.gap.is_some() {
+    if !p.dots.is_empty() || !p.gaps.is_empty() {
         s.push_str("from matplotlib.patheffects import withStroke\n\n");
     }
     if !p.dots.is_empty() {
@@ -2471,7 +2497,7 @@ fn script_gap(s: &mut String, cr: &cairo::Context, f: &Frame, p: &Plot, st: &Sty
             list(|d| d.1)
         ));
     }
-    let Some(g) = &p.gap else { return };
+    for g in &p.gaps {
     if g.arrow {
         s.push_str(&format!(
             "ax.annotate(\"\", ({}, {}), xytext=({}, {}), zorder=4,\n\
@@ -2496,6 +2522,7 @@ fn script_gap(s: &mut String, cr: &cairo::Context, f: &Frame, p: &Plot, st: &Sty
         pyf(1.5 * HALO),
         if off == 0.0 { ",\n            bbox=dict(boxstyle=\"square,pad=0.1\", fc=plt.rcParams[\"axes.facecolor\"], ec=\"none\")" } else { "" },
     ));
+    }
 }
 
 /// `script` for a row of panels (`draw_row`): `plt.subplots(1, n,

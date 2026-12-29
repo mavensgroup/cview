@@ -401,7 +401,7 @@ fn panel(b: &Bands, v: &BandView, spins: &[usize], legend: bool, source: &str) -
     if axis.is_some() {
         provenance.push("Ribbon colour: the state's spin along the axis (of SAXIS), summed over VASP's projections on all atoms".into());
     }
-    let (mut dots, mut gap) = (Vec::new(), None);
+    let (mut dots, mut gaps) = (Vec::new(), Vec::new());
     if v.mark_gap {
         let found = band_gap::analyze(b);
         // The whole gap; without one, that of a half-metal's one channel.
@@ -410,17 +410,17 @@ fn panel(b: &Bands, v: &BandView, spins: &[usize], legend: bool, source: &str) -
             let edges = [(b.distance[kv], g.vbm.energy - v.efermi), (b.distance[kc], g.cbm.energy - v.efermi)];
             let here = [g.vbm.spin, g.cbm.spin].map(|s| spins.contains(&s));
             dots = edges.into_iter().zip(here).filter(|e| e.1).map(|e| e.0).collect();
-            gap = here[0].then(|| GapMark {
+            gaps.extend(here[0].then(|| GapMark {
                 from: edges[0],
                 to: if here[1] { edges[1] } else { (edges[0].0, edges[1].1) },
                 text: format!("{:.2} eV", g.size()),
                 arrow: here[1],
-            });
+            }));
         }
     }
     Plot {
         dots,
-        gap,
+        gaps,
         xlabel: String::new(),
         ylabel: if v.from_vbm { Y_LABEL_VBM } else { Y_LABEL }.into(),
         xlim: (0.0, if last > 0.0 { last } else { 1.0 }),
@@ -623,10 +623,10 @@ mod tests {
         // Spin up 0.5 … 1.5, spin down 0.7 … 1.7, empty from 2.0 (up).
         let (plots, _) = figure(&b, &v, "t");
         assert_eq!((plots[0].dots.len(), plots[1].dots.len()), (1, 1), "the edges are of different spins");
-        assert!(plots[0].gap.is_none() && plots[1].gap.as_ref().is_some_and(|g| !g.arrow && g.text == "0.30 eV"));
+        assert!(plots[0].gaps.is_empty() && plots[1].gaps.first().is_some_and(|g| !g.arrow && g.text == "0.30 eV"));
         v.spin = SpinShow::Overlaid;
         let p = plot(&b, &v, "t");
-        assert!(p.dots.len() == 2 && p.gap.as_ref().is_some_and(|g| g.arrow));
+        assert!(p.dots.len() == 2 && p.gaps.first().is_some_and(|g| g.arrow));
         let py = crate::rendering::plot::script(&p, &crate::rendering::mpl_style::Style::default(), "default").py;
         assert!(py.contains("arrowstyle=\"<->\"") && py.contains("\"0.30 eV\""), "{py}");
         v.from_vbm = true;

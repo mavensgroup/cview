@@ -19,6 +19,7 @@ pub mod poscar;
 pub mod qe;
 pub mod qe_bands;
 pub mod qe_dos;
+pub mod run_levels;
 pub mod sprkkr;
 pub mod vasprun;
 pub mod vasprun_bands;

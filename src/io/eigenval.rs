@@ -113,17 +113,7 @@ fn beside(path: &Path, n_ions: usize, raw: &mut Raw) {
             .and_then(|(_, v)| v.split_whitespace().next()?.parse().ok());
     }
     raw.noncollinear = spin_axes.unwrap_or_else(|| doscar::incar_noncollinear(path));
-    // E_F: the DOSCAR's sixth line, else the OUTCAR's last.
-    raw.efermi = head(&dir.join("DOSCAR").to_string_lossy(), 6)
-        .get(5)
-        .and_then(|l| numbers(l))
-        .filter(|v| v.len() >= 4)
-        .map(|v| v[3])
-        .or_else(|| {
-            let f = std::fs::File::open(dir.join("OUTCAR")).ok()?;
-            let last = io::BufReader::new(f).lines().map_while(Result::ok).filter(|l| l.trim_start().starts_with("E-fermi")).last()?;
-            fortran_float(last.split(':').nth(1)?.split_whitespace().next()?)
-        });
+    raw.efermi = run_efermi(dir).map(|e| e.0);
     // The k-points: a line, with its points per segment, or a mesh.
     let kpoints = std::fs::read_to_string(dir.join(if is_opt(path) { "KPOINTS_OPT" } else { "KPOINTS" })).unwrap_or_default();
     let k: Vec<&str> = kpoints.lines().map(str::trim).collect();
@@ -136,6 +126,17 @@ fn beside(path: &Path, n_ions: usize, raw: &mut Raw) {
             _ => {}
         }
     }
+}
+
+/// E_F of the VASP run in `dir`, and the file it is from: the DOSCAR's
+/// sixth line, else the OUTCAR's last.
+pub(crate) fn run_efermi(dir: &Path) -> Option<(f64, &'static str)> {
+    let doscar = head(&dir.join("DOSCAR").to_string_lossy(), 6).get(5).and_then(|l| numbers(l)).filter(|v| v.len() >= 4).map(|v| (v[3], "DOSCAR"));
+    doscar.or_else(|| {
+        let f = std::fs::File::open(dir.join("OUTCAR")).ok()?;
+        let last = io::BufReader::new(f).lines().map_while(Result::ok).filter(|l| l.trim_start().starts_with("E-fermi")).last()?;
+        Some((fortran_float(last.split(':').nth(1)?.split_whitespace().next()?)?, "OUTCAR"))
+    })
 }
 
 /// Reciprocal basis (rows, no 2π) of a cell.
