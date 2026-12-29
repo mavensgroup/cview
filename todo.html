@@ -56,10 +56,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ed6a256d.js";
+            window.path_to_searchindex_js = "searchindex-f7ffe720.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-86b7d578.js"></script>
+        <script src="toc-a70e23bd.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -204,12 +204,15 @@ open an issue before starting on one so work isn’t duplicated.</p>
 <h2 id="next-post-processing"><a class="header" href="#next-post-processing">Next: post-processing</a></h2>
 <p>In this order:</p>
 <ul>
-<li><input disabled="" type="checkbox"> <strong>Bands and DOS in one figure</strong> when both are available: one energy
+<li><input disabled="" type="checkbox" checked=""> <strong>Bands and DOS in one figure</strong> when both are available: one energy
 axis, matching colours for atom types and orbitals, spin in both panels.</li>
-<li><input disabled="" type="checkbox"> <strong>Band gap</strong> readout: band edges and their k-points, direct or indirect.</li>
-<li><input disabled="" type="checkbox"> Fermi surfaces from BXSF files.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Band gap</strong> readout: band edges and their k-points, direct or indirect,
+each spin channel, effective masses.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Fermi surfaces</strong> from BXSF files, cut at the Brillouin zone, by band or
+Fermi velocity, both spins, with electron count and moment.</li>
 <li><input disabled="" type="checkbox"> Phonon mode animation.</li>
-<li><input disabled="" type="checkbox"> Planar-averaged potential and work function of slabs, from <code>LOCPOT</code>.</li>
+<li><input disabled="" type="checkbox" checked=""> <strong>Planar-averaged potential and work function</strong> of slabs; profiles of any
+density, also between two atoms.</li>
 </ul>
 <h2 id="building-and-editing-structures"><a class="header" href="#building-and-editing-structures">Building and editing structures</a></h2>
 <ul>
@@ -247,7 +250,7 @@ highlights, and figures rendered from a scene file without the GUI.</li>
 <li><input disabled="" type="checkbox" checked=""> <strong>LAMMPS molecular systems</strong>: elements, molecules and bonds from the
 data file, chains made whole across the box, lines and backbone-tube views
 coloured by molecule.</li>
-<li><input disabled="" type="checkbox"> Magnetic moment arrows in the 3D charge density window.</li>
+<li><input disabled="" type="checkbox" checked=""> Magnetic moment arrows in the 3D charge density window.</li>
 <li><input disabled="" type="checkbox"> <strong>Thermal ellipsoids</strong> from anisotropic displacement parameters in CIF.</li>
 <li><input disabled="" type="checkbox"> Overlay two structures in one view.</li>
 </ul>
@@ -279,8 +282,7 @@ against EIGENVAL and PROCAR for HfS₂ and bcc Fe.</li>
 <li><input disabled="" type="checkbox" checked=""> Bands from <code>KPOINTS_OPT</code> (VASP 6); checked on a VASP 6.4.1 file only.</li>
 <li><input disabled="" type="checkbox" checked=""> Spin direction in spin–orbit (non-collinear) runs: spin x, y, z of the
 DOS, and bands coloured by it; checked on a WS₂ monolayer.</li>
-<li><input disabled="" type="checkbox"> E_F for a band run from a self-consistent run that left only an OUTCAR
-(a vasprun.xml or EIGENVAL is needed now).</li>
+<li><input disabled="" type="checkbox" checked=""> E_F for a band run from a self-consistent run that left only an OUTCAR.</li>
 <li><input disabled="" type="checkbox" checked=""> <strong>VASP density of states</strong> (DOSCAR): total, per species group and
 per orbital; totals and moments from VASP’s running count.</li>
 <li><input disabled="" type="checkbox" checked=""> VASP DOS from <code>vasprun.xml</code> (streamed, stops at <code>&lt;/dos&gt;</code>).</li>
@@ -289,8 +291,8 @@ seaborn, SciencePlots science/nature, the user’s stylelib).</li>
 <li><input disabled="" type="checkbox" checked=""> One plot layer for all line plots (<code>rendering/plot.rs</code>), with
 <strong>Matplotlib Script</strong> export (the same figure as a matplotlib script + CSV).</li>
 <li><input disabled="" type="checkbox" checked=""> XRD pattern on the plot layer; the <code>plotters</code> crate is gone.</li>
-<li><input disabled="" type="checkbox"> Ship matplotlib’s DejaVu Sans/Serif with CView so styles render with
-the same fonts on every system.</li>
+<li><input disabled="" type="checkbox" checked=""> matplotlib’s DejaVu Sans/Serif come with CView, so styles render with the
+same fonts on every system.</li>
 <li><input disabled="" type="checkbox" checked=""> DOS and fat bands of chosen atoms (near a defect, say) and of single
 orbitals (VASP). SPR-KKR’s <code>.dos</code> has only types and s, p, d, f.</li>
 <li><input disabled="" type="checkbox" checked=""> <strong>Band structure</strong> from VASP <code>vasprun.xml</code>: streamed, path corners

@@ -56,10 +56,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-ed6a256d.js";
+            window.path_to_searchindex_js = "../searchindex-f7ffe720.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-86b7d578.js"></script>
+        <script src="../toc-a70e23bd.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -257,14 +257,40 @@ reciprocal
 <li><strong>Spins.</strong> A spin-polarized run opens with <strong>Side by side</strong>: two panels, spin up and spin down, sharing the energy axis (matplotlib’s <code>plt.subplots(1, 2, sharey=True)</code>; the figure keeps the style’s size). <strong>Overlaid</strong> draws both in one panel, spin up solid and spin down dashed. <strong>Spin up</strong> and <strong>Spin down</strong> draw one channel. The legend, if there is one, is above the plot.</li>
 <li><strong>E<sub>F</sub>.</strong> A non-self-consistent band run (<code>ICHARG = 11</code>) works E<sub>F</sub> out again from the k-points of its path, which is wrong for a metal (by 0.15 eV for bcc Fe). So CView looks for the self-consistent run it started from, and measures energies from that run’s E<sub>F</sub>:
 <ul>
-<li>It looks at the <code>*vasprun*.xml</code> files in the band run’s folder, the folder above, and that folder’s other subfolders, or at the <code>EIGENVAL</code> of a folder without one.</li>
+<li>It looks at the <code>*vasprun*.xml</code> files in the band run’s folder, the folder above, and that folder’s other subfolders, or at the <code>EIGENVAL</code> of a folder without one, or its <code>OUTCAR</code> when it has neither.</li>
 <li>A run counts only if it is self-consistent, has the same atoms, spins and cell, and has the same band energies (to 0.02 eV) at a k-point both runs share.</li>
 <li>The line under the plot and the System Log name the run used. <strong>SCF E_F</strong> and <strong>File E_F</strong> switch between the two values.</li>
+<li>If a run of the same crystal has other band energies, the System Log says by how much. The usual reason is a self-consistent VASP run without <code>LMAXMIX = 4</code> (d electrons) or <code>6</code> (f): its <code>CHGCAR</code> then lacks part of what the band run needs, and the bands themselves are slightly wrong.</li>
 <li>If no such run is found, the file’s own E<sub>F</sub> is used and the System Log says so. Type the right value in <strong>E_F</strong>.</li>
 </ul>
 </li>
 <li><strong>Energy window.</strong> Set it with <strong>E − E_F from … to …</strong> (eV).</li>
 </ul>
+<h2 id="band-gap"><a class="header" href="#band-gap">Band gap</a></h2>
+<p>The line under the plot and the <strong>Structure Info</strong> tab give the band gap: its size, direct or indirect, the k-points of the valence band’s top and the conduction band’s bottom, and the smallest direct gap. With two spins, each channel’s gap is given when they differ; a crystal with a gap in one channel only is reported as a half-metal.</p>
+<ul>
+<li><strong>Which bands are filled</strong> follows from the number of electrons in the file, not from E<sub>F</sub>, which a run may place anywhere in the gap. Files without that number (<code>PROCAR</code> alone, <code>bands.x</code> output without its XML) are split at E<sub>F</sub>.</li>
+<li><strong>A path is not the whole zone.</strong> When the self-consistent run is known, CView compares the gap with the one on that run’s k-mesh, and says so if the mesh has a smaller one: an edge then lies off the path.</li>
+<li><strong>Effective masses</strong> at the edges, along the path each way, are in Structure Info. They are least-squares parabolas through the first 30 meV of the band (three k-points at least), so they need a fine path. A valence band’s mass is given as a hole’s, positive.</li>
+<li><strong>Mark band gap</strong> puts dots at the two edges and writes the size between them.</li>
+<li><strong>VBM</strong> measures energies from the valence band’s top instead of E<sub>F</sub>; the axis label says which.</li>
+</ul>
+<h2 id="density-of-states-beside-the-bands"><a class="header" href="#density-of-states-beside-the-bands">Density of states beside the bands</a></h2>
+<p><strong>Density of states</strong> adds a panel with the DOS on the same energy axis. A colour means the same in both panels:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Shown in the bands</th><th style="text-align: left">DOS panel</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left">Fat bands</td><td style="text-align: left">The total, and each chosen atom type (or chosen atoms) and orbital in its ribbon’s colour</td></tr>
+<tr><td style="text-align: left">Plain bands, no spin</td><td style="text-align: left">The total and each atom type; the bands take the text colour</td></tr>
+<tr><td style="text-align: left">Plain bands, two spins</td><td style="text-align: left">Each spin’s total in its bands’ colour; spin up to the right, spin down to the left</td></tr>
+</tbody>
+</table>
+</div>
+<p>The DOS is per cell, as the ribbons’ weights are summed over all atoms of a type. <strong>DOS max</strong> sets its upper limit, for when a sharp peak flattens the rest.</p>
+<p>A band run’s own DOS is no use, because it sums the path’s k-points. CView takes the DOS of the self-consistent run, or of a run in a folder with “dos” in its name beside or below it, and only if it has the same atoms and E<sub>F</sub>. The System Log names the file. <strong>Choose DOS…</strong> takes any other DOS file CView reads; the log warns if it does not fit the bands. Both runs are drawn at the energies in their files, so they line up when they have the same potential.</p>
 <h2 id="fat-bands"><a class="header" href="#fat-bands">Fat bands</a></h2>
 <p><strong>Load Fat Bands</strong> reads the orbital projections, which needs a run with <code>LORBIT</code> set. These projections are most of a <code>vasprun.xml</code> (about 500 MB for 47 atoms, 234 bands and 280 k-points). CView streams them on a worker and adds them up per atom type and orbital as it reads, so this takes a few seconds and very little memory.</p>
 <p>One switch then appears per atom type and orbital the run has weight in (Ti s, Ti p, Ti d, S s, S p, …), drawn, when switched on, as ribbons along the bands:</p>
