@@ -122,7 +122,7 @@ Notes:
 - LaTeX is not run (`text.usetex` is ignored), so `science` text uses the style's serif font rather than Computer Modern.
 - `savefig.bbox: tight` crops matplotlib's saved figure to its contents. CView keeps the `figure.figsize` size.
 - For your own style: about 1.2 pt for `lines.linewidth` suits a one-column figure (3.4 in), and `lines.dash_capstyle: butt` keeps the gaps of thin dashed lines open.
-- Fonts: matplotlib ships its own copies of DejaVu Sans and DejaVu Serif, so it always has them; CView uses the fonts installed on your system. When a style's font is missing (DejaVu Serif for `science` is often not installed, and DejaVu is rarely installed on Windows or macOS), CView uses the next font in the style's list and says so in the System Log. Text widths then differ slightly from matplotlib's; install the font to match exactly.
+- Fonts: matplotlib ships its own copies of DejaVu Sans and DejaVu Serif, and so does CView: they are loaded when your system lacks them, for CView only. When another font of a style is missing, CView uses the next one in the style's list, as matplotlib does.
 - The canvas shows the figure at its real proportions, scaled to fit the window, so the screen shows what Save Figure writes.
 
 ## Saving

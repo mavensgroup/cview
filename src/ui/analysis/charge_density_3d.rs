@@ -34,7 +34,7 @@ use crate::rendering::figure::{Anchor, Mark, MarkerLabel};
 use crate::physics::analysis::volumetric::{
     ambient_occlusion, enclosed, iso_for_charge_fraction, log_histogram, Enclosed, Occluders, Sign,
 };
-use crate::rendering::gl::{loader, AtomInstance, BondInstance, Camera, GlBackend, GpuBackend, Material, MeshData, Section, Volume};
+use crate::rendering::gl::{ArrowInstance, loader, AtomInstance, BondInstance, Camera, GlBackend, GpuBackend, Material, MeshData, Section, Volume};
 use crate::utils::{console, task};
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
@@ -808,6 +808,10 @@ pub(super) struct View {
     pub(super) highlight_magnetic: Option<HighlightMagnetic>,
     /// |moment| per atom from the OUTCAR (μB), for `highlight_magnetic`.
     pub(super) site_moments: Option<Arc<Vec<f64>>>,
+    /// The moments themselves, x y z in the frame of SAXIS (μB).
+    pub(super) site_vectors: Option<Arc<Vec<[f64; 3]>>>,
+    /// Draw them as arrows, this many Å per μB.
+    pub(super) moment_arrows: Option<f64>,
     pub(super) show_bonds: bool,
     /// Show −field: a spin density with all spins reversed (a symmetry of a
     /// collinear calculation), so pairs that converged spin-down compare
@@ -1170,9 +1174,8 @@ pub(super) fn load_outcar(view: &Rc<RefCell<View>>, ui: &Ui, path: std::path::Pa
         move |_cancel| {
             let text = std::fs::read_to_string(&worker_path).map_err(|e| e.to_string());
             // Site moments (the last "magnetization" table), for highlighting.
-            let moments = text.as_ref().ok().filter(|_| n_atoms > 0).and_then(|t| {
-                crate::io::magmom::parse_outcar(t, n_atoms, None).pop().map(|m| m.iter().map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()).collect::<Vec<f64>>())
-            });
+            let moments: Option<Vec<[f64; 3]>> =
+                text.as_ref().ok().filter(|_| n_atoms > 0).and_then(|t| crate::io::magmom::parse_outcar(t, n_atoms, None).pop());
             Some((text.and_then(|t| ldau::parse_onsite(&t)), moments))
         },
         move |(result, moments)| {
@@ -1180,14 +1183,16 @@ pub(super) fn load_outcar(view: &Rc<RefCell<View>>, ui: &Ui, path: std::path::Pa
             {
                 // Moments from the OUTCAR's table, else the +U shells' own.
                 let shells = result.as_ref().ok().filter(|b| !b.is_empty()).map(|blocks| {
-                    let mut m = vec![0.0; n_atoms.max(blocks.iter().map(|b| b.atom + 1).max().unwrap_or(0))];
+                    let mut m = vec![[0.0; 3]; n_atoms.max(blocks.iter().map(|b| b.atom + 1).max().unwrap_or(0))];
                     for b in blocks {
-                        m[b.atom] = crate::physics::analysis::orbitals::shell_moment(b).abs();
+                        m[b.atom] = [0.0, 0.0, crate::physics::analysis::orbitals::shell_moment(b)];
                     }
                     m
                 });
                 let mut v = view.borrow_mut();
-                v.site_moments = moments.or(shells).map(Arc::new);
+                let vectors = moments.or(shells);
+                v.site_moments = vectors.as_ref().map(|m| Arc::new(m.iter().map(|v| Vector3::from(*v).norm()).collect()));
+                v.site_vectors = vectors.map(Arc::new);
                 v.scene_dirty = true;
             }
             let name = path.display().to_string();
@@ -1230,6 +1235,42 @@ pub(super) fn load_outcar(view: &Rc<RefCell<View>>, ui: &Ui, path: std::path::Pa
     view.borrow_mut().outcar_job = Some(job);
 }
 
+/// Moments smaller than this get no arrow, μB.
+const LEAST_MOMENT: f64 = 0.05;
+
+/// The site moments as arrows through the atoms: each end sticks out of the
+/// atom by half the moment's length. Red along the first moment's direction,
+/// blue against it.
+fn moment_arrows(f: &Field, v: &View) -> Vec<ArrowInstance> {
+    let (Some(scale), Some(moments)) = (v.moment_arrows, v.site_vectors.as_deref()) else { return Vec::new() };
+    let sign = if v.flip { -1.0 } else { 1.0 };
+    let of = |i: usize| moments.get(i).map(|m| Vector3::from(*m) * sign).filter(|m| m.norm() > LEAST_MOMENT);
+    let Some(first) = (0..moments.len()).filter_map(|i| moments.get(i).map(|m| Vector3::from(*m))).find(|m| m.norm() > LEAST_MOMENT) else {
+        return Vec::new();
+    };
+    // Up is towards +z for a moment along the axis, whatever comes first.
+    let axis = if first.z.abs() > 1e-3 { first * first.z.signum() } else { first };
+    let styles = view_styles(f, v);
+    let radius = |r: f64| if v.show_atoms { r } else { 0.0 };
+    atom_images(f, &v.crop)
+        .into_iter()
+        .zip(atom_spheres(f, &v.crop, v.atom_scale, &styles))
+        .filter_map(|((i, _), (_, c, r))| {
+            let m = of(i)?;
+            let u = m.normalize();
+            let half = radius(r) + 0.5 * scale * m.norm();
+            let base = c - u * half;
+            let axis_vec = u * (2.0 * half);
+            Some(ArrowInstance {
+                base: [base.x as f32, base.y as f32, base.z as f32],
+                axis: [axis_vec.x as f32, axis_vec.y as f32, axis_vec.z as f32],
+                shaft_r: (0.11 * v.atom_scale.clamp(0.5, 1.5)) as f32,
+                color: if u.dot(&axis) >= -1e-6 { [0.80, 0.16, 0.13] } else { [0.13, 0.32, 0.80] },
+            })
+        })
+        .collect()
+}
+
 /// Atoms and the edges of the cell (or of the crop box).
 fn upload_scene(backend: &mut GlBackend, f: &Field, v: &View) {
     let mut atoms = Vec::new();
@@ -1245,6 +1286,7 @@ fn upload_scene(backend: &mut GlBackend, f: &Field, v: &View) {
         }
     }
     backend.set_atoms(&atoms);
+    backend.set_arrows(&moment_arrows(f, v));
     backend.set_bonds(&if v.show_atoms && v.show_bonds { bond_instances(f, v) } else { Vec::new() });
     let mut lines = Vec::new();
     if v.show_cell {
@@ -1618,6 +1660,8 @@ pub fn build(state: Rc<RefCell<ChargeDensityState>>, scheme: ColorScheme) -> Par
         highlights: Vec::new(),
         highlight_magnetic: None,
         site_moments: None,
+        site_vectors: None,
+        moment_arrows: None,
         show_bonds: true,
         flip: false,
         atom_scale: 1.0,
@@ -1858,6 +1902,19 @@ pub fn build(state: Rc<RefCell<ChargeDensityState>>, scheme: ColorScheme) -> Par
     let highlight_mag = gtk4::CheckButton::with_label("Highlight magnetic sites");
     highlight_mag.set_tooltip_text(Some("Colour the atoms whose moment in the OUTCAR exceeds 0.5 μB (e.g. Ce³⁺ polarons)"));
     b_disp.append(&highlight_mag);
+    let arrows_on = gtk4::CheckButton::with_label("Moment arrows");
+    arrows_on.set_tooltip_text(Some(
+        "The site moments in the OUTCAR as arrows (red along the spin axis, blue against it). Non-collinear: in the frame of SAXIS",
+    ));
+    let arrow_scale = gtk4::SpinButton::with_range(0.1, 10.0, 0.1);
+    arrow_scale.set_digits(1);
+    arrow_scale.set_value(0.6);
+    arrow_scale.set_tooltip_text(Some("Length of the arrow outside the atom, Å per μB"));
+    let arrow_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    arrow_row.append(&arrows_on);
+    arrow_row.append(&arrow_scale);
+    arrow_row.append(&gtk4::Label::new(Some("Å/μB")));
+    b_disp.append(&arrow_row);
     // Enabled only while cropping.
     let crop_deps: Vec<glib::WeakRef<gtk4::Widget>> =
         [centre_row.upcast_ref::<gtk4::Widget>(), crop_size.upcast_ref(), atom_row.upcast_ref()]
@@ -2556,6 +2613,26 @@ pub fn build(state: Rc<RefCell<ChargeDensityState>>, scheme: ColorScheme) -> Par
             drop(v);
             redraw(&ui3);
         });
+        {
+            let (view, ui, syncing) = (view.clone(), ui.clone(), syncing.clone());
+            let (on, scale) = (arrows_on.clone(), arrow_scale.clone());
+            let apply = Rc::new(move || {
+                if syncing.get() {
+                    return;
+                }
+                let mut v = view.borrow_mut();
+                v.moment_arrows = on.is_active().then(|| scale.value());
+                if on.is_active() && v.site_vectors.is_none() {
+                    console::log_warn("Moment arrows: no moments yet (load the run's OUTCAR, with LORBIT set)");
+                }
+                v.scene_dirty = true;
+                drop(v);
+                redraw(&ui);
+            });
+            let f = apply.clone();
+            arrows_on.connect_toggled(move |_| f());
+            arrow_scale.connect_value_changed(move |_| apply());
+        }
         let (view, ui) = (view.clone(), ui.clone());
         marker_clear.connect_clicked(move |_| {
             let mut v = view.borrow_mut();
@@ -2759,6 +2836,8 @@ pub fn build(state: Rc<RefCell<ChargeDensityState>>, scheme: ColorScheme) -> Par
             flip: flip.downgrade(),
             surfaces: surfaces.downgrade(),
             highlight_mag: highlight_mag.downgrade(),
+            arrows_on: arrows_on.downgrade(),
+            arrow_scale: arrow_scale.downgrade(),
             orb_mode: orb_mode.downgrade(),
             orb_thr: orb_thr.downgrade(),
             orb_size: orb_size.downgrade(),

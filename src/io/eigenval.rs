@@ -182,6 +182,88 @@ pub(crate) fn read_eigenval(path: &Path) -> io::Result<Raw> {
     Ok(raw)
 }
 
+/// The bands an OUTCAR lists after its last E-fermi, on the run's k-mesh:
+/// for a self-consistent run that left nothing else.
+pub(crate) fn read_outcar(path: &Path) -> io::Result<Raw> {
+    let f = io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
+    let mut raw = Raw { format: "VASP OUTCAR", ..Default::default() };
+    let (mut elements, mut counts): (Vec<String>, Vec<usize>) = Default::default();
+    let (mut spins, mut spin, mut efermi) = (1usize, 0usize, None);
+    let mut cell: Vec<[f64; 6]> = Vec::new();
+    let mut in_cell = false;
+    let mut set = KSet::default();
+    let mut in_band = false;
+    for l in f.lines() {
+        let l = l?;
+        let t = l.trim();
+        let value = |key: &str| t.strip_prefix(key)?.trim_start().strip_prefix('=')?.split_whitespace().next();
+        if in_cell {
+            match numbers(t).and_then(|v| <[f64; 6]>::try_from(v).ok()) {
+                Some(v) => cell.push(v),
+                None => in_cell = false,
+            }
+            in_cell &= cell.len() < 3;
+        } else if let Some(e) = t.strip_prefix("VRHFIN =") {
+            elements.push(crate::io::poscar::species_symbol(e.split(':').next().unwrap_or("").trim()));
+        } else if let Some(n) = t.strip_prefix("ions per type =") {
+            counts = n.split_whitespace().map_while(super::count).collect();
+        } else if t.starts_with("direct lattice vectors") {
+            (in_cell, cell) = (true, Vec::new());
+        } else if t.starts_with("E-fermi") {
+            // Of a relaxation the last step counts.
+            efermi = t.split(':').nth(1).and_then(|v| fortran_float(v.split_whitespace().next()?));
+            (set, spin) = (KSet { eigen: vec![Vec::new()], ..Default::default() }, 0);
+        } else if let Some(n) = t.strip_prefix("spin component").and_then(|v| v.trim().parse::<usize>().ok()) {
+            if efermi.is_some() && (1..=2).contains(&n) {
+                spin = n - 1;
+                if set.eigen.len() < n {
+                    set.eigen.resize_with(n, Vec::new);
+                }
+            }
+        } else if let Some((_, k)) = t.strip_prefix("k-point").filter(|_| efermi.is_some()).and_then(|r| r.split_once(':')) {
+            let Some(k) = numbers(k).filter(|v| v.len() == 3) else { continue };
+            if spin == 0 {
+                set.kpoints.push([k[0], k[1], k[2]]);
+                set.kweights.push(1.0);
+            }
+            if let Some(s) = set.eigen.get_mut(spin) {
+                s.push(Vec::new());
+            }
+            in_band = true;
+        } else if in_band && !t.starts_with("band No.") {
+            match numbers(t).filter(|v| v.len() == 3) {
+                Some(v) => {
+                    if let Some(k) = set.eigen.get_mut(spin).and_then(|s| s.last_mut()) {
+                        k.push(v[1]);
+                    }
+                }
+                None => in_band = false,
+            }
+        } else if let Some(v) = value("ISPIN") {
+            spins = v.parse().unwrap_or(1);
+        } else if let Some(v) = value("ICHARG") {
+            raw.icharg = v.parse().ok();
+        } else if let Some(v) = value("NELECT") {
+            raw.nelect = fortran_float(v);
+        } else if let Some(v) = value("LNONCOLLINEAR") {
+            raw.noncollinear = v.trim_start_matches('.').starts_with('T');
+        }
+    }
+    let nk = set.kpoints.len();
+    let bands = set.eigen.first().and_then(|s| s.first()).map_or(0, Vec::len);
+    if nk == 0 || bands == 0 || set.eigen.len() != spins || set.eigen.iter().any(|s| s.len() != nk || s.iter().any(|k| k.len() != bands)) {
+        return Err(bad("the OUTCAR lists no complete set of bands"));
+    }
+    if elements.len() == counts.len() && cell.len() == 3 && counts.iter().sum::<usize>() <= super::MAX_ATOM_INDEX {
+        raw.atoms = elements.iter().zip(&counts).enumerate().flat_map(|(i, (e, n))| vec![(e.clone(), i + 1); *n]).collect();
+        let b = [0, 1, 2].map(|i| [cell[i][0], cell[i][1], cell[i][2]]);
+        (raw.basis, raw.last_basis, raw.rec) = (Some(b), Some(b), reciprocal(&b));
+    }
+    raw.efermi = efermi;
+    raw.main = set;
+    Ok(raw)
+}
+
 /// Read a PROCAR: its k-points and energies, and with `fat` the
 /// projections. None once `cancelled`.
 fn read_procar(path: &Path, fat: Option<&Fat>, cancelled: &dyn Fn() -> bool) -> io::Result<Option<Raw>> {
@@ -355,6 +437,75 @@ fn procar_of(eigenval: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OUTCAR: &str = "\
+   VRHFIN =Fe:  d7 s1
+   ions per type =               1
+   ICHARG =      2    charge: 1-file 2-atom 10-const
+   ISPIN  =      2    spin polarized calculation?
+   LNONCOLLINEAR =      F non collinear calculations
+   NELECT =       8.0000    total number of electrons
+      direct lattice vectors                 reciprocal lattice vectors
+    -1.415000000  1.415000000  1.415000000     0.000000000  0.353356890  0.353356890
+     1.415000000 -1.415000000  1.415000000     0.353356890  0.000000000  0.353356890
+     1.415000000  1.415000000 -1.415000000     0.353356890  0.353356890  0.000000000
+
+ E-fermi :   1.0000     XC(G=0): -13.1339     alpha+bet :-13.6778
+
+ spin component 1
+
+ k-point     1 :       0.0000    0.0000    0.0000
+  band No.  band energies     occupation
+      1      -9.0000      1.00000
+
+ E-fermi :   5.8442     XC(G=0): -13.1339     alpha+bet :-13.6778
+
+ spin component 1
+
+ k-point     1 :       0.0000    0.0000    0.0000
+  band No.  band energies     occupation
+      1      -2.5962      1.00000
+      2       3.5430      1.00000
+
+ k-point     2 :       0.0500    0.0000   -0.5000
+  band No.  band energies     occupation
+      1      -2.5000      1.00000
+      2       3.4000      1.00000
+
+ spin component 2
+
+ k-point     1 :       0.0000    0.0000    0.0000
+  band No.  band energies     occupation
+      1      -2.4000      1.00000
+      2       5.5000      1.00000
+
+ k-point     2 :       0.0500    0.0000   -0.5000
+  band No.  band energies     occupation
+      1      -2.3000      1.00000
+      2       5.6000      1.00000
+
+
+--------------------------------------------------------------------------------------------------------
+ soft charge-density along one line, spin component           1
+";
+
+    #[test]
+    fn an_outcar_gives_the_last_steps_bands() {
+        let path = std::env::temp_dir().join(format!("cview-outcar-{}", std::process::id()));
+        std::fs::write(&path, OUTCAR).unwrap();
+        let r = read_outcar(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((r.efermi, r.nelect, r.icharg, r.noncollinear), (Some(5.8442), Some(8.0), Some(2), false));
+        assert_eq!(r.main.eigen, vec![vec![vec![-2.5962, 3.5430], vec![-2.5, 3.4]], vec![vec![-2.4, 5.5], vec![-2.3, 5.6]]]);
+        assert_eq!((r.main.kpoints[1], r.atoms), ([0.05, 0.0, -0.5], vec![("Fe".to_string(), 1)]));
+        assert!((r.basis.unwrap()[0][0] + 1.415).abs() < 1e-12);
+        crate::io::damage::check_text(OUTCAR, |t| {
+            let p = std::env::temp_dir().join(format!("cview-outcar-bad-{}", std::process::id()));
+            std::fs::write(&p, t).unwrap();
+            let _ = read_outcar(&p);
+        });
+        std::fs::remove_file(std::env::temp_dir().join(format!("cview-outcar-bad-{}", std::process::id()))).ok();
+    }
     use crate::model::orbital::Orbital;
 
     fn tmp(name: &str) -> PathBuf {

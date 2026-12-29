@@ -948,6 +948,9 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
 
 /// The style for `spec`, logging names that could not be found.
 pub(crate) fn load_style(spec: &str) -> Style {
+    if let Some(e) = crate::rendering::fonts::ensure() {
+        console::log_warn(&format!("Plot style: {e}"));
+    }
     let (style, problems) = Style::from_spec(spec);
     for p in problems {
         console::log_warn(&format!("Plot style: {p}; using matplotlib's defaults for it"));

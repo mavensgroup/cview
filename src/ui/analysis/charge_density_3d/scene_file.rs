@@ -72,6 +72,9 @@ pub(super) struct Scene {
     /// Recolour the magnetic sites (|m| from the OUTCAR above a threshold).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight_magnetic: Option<HighlightMagnetic>,
+    /// The site moments as arrows, Å per μB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moment_arrows: Option<f64>,
 }
 
 fn yes() -> bool {
@@ -113,6 +116,7 @@ pub(super) fn from_view(v: &View, figure: Option<FigureSettings>) -> Option<Scen
         glyphs: v.glyphs,
         highlight: v.highlights.clone(),
         highlight_magnetic: v.highlight_magnetic,
+        moment_arrows: v.moment_arrows,
     })
 }
 
@@ -151,6 +155,8 @@ pub(super) struct SceneWidgets {
     pub flip: glib::WeakRef<gtk4::CheckButton>,
     pub surfaces: glib::WeakRef<gtk4::CheckButton>,
     pub highlight_mag: glib::WeakRef<gtk4::CheckButton>,
+    pub arrows_on: glib::WeakRef<gtk4::CheckButton>,
+    pub arrow_scale: glib::WeakRef<gtk4::SpinButton>,
     pub orb_mode: glib::WeakRef<gtk4::DropDown>,
     pub orb_thr: glib::WeakRef<gtk4::SpinButton>,
     pub orb_size: glib::WeakRef<gtk4::SpinButton>,
@@ -238,6 +244,12 @@ pub(super) fn apply(scene: &Scene, view: &Rc<RefCell<View>>, w: &SceneWidgets, s
     if let Some(x) = w.highlight_mag.upgrade() {
         x.set_active(scene.highlight_magnetic.is_some());
     }
+    if let Some(x) = w.arrow_scale.upgrade().zip(scene.moment_arrows) {
+        x.0.set_value(x.1);
+    }
+    if let Some(x) = w.arrows_on.upgrade() {
+        x.set_active(scene.moment_arrows.is_some());
+    }
     let g = scene.glyphs;
     if let Some(x) = w.orb_mode.upgrade() {
         x.set_selected(match g.mode {
@@ -300,6 +312,7 @@ pub(super) fn apply(scene: &Scene, view: &Rc<RefCell<View>>, w: &SceneWidgets, s
     v.show_surfaces = scene.show_surfaces;
     v.highlights = scene.highlight.clone();
     v.highlight_magnetic = scene.highlight_magnetic;
+    v.moment_arrows = scene.moment_arrows;
     v.glyphs = scene.glyphs;
     v.glyphs_dirty = true;
     v.meshes_dirty = true;
@@ -535,6 +548,7 @@ mod tests {
                 Highlight { frac: Some([0.1, 0.2, 0.3]), index: None, color: None, scale: 0.8 },
             ],
             highlight_magnetic: Some(HighlightMagnetic { threshold: 0.7, color: [0.1, 0.2, 0.3], scale: 1.2 }),
+            moment_arrows: Some(0.8),
         };
         let back: Scene = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.iso_mode, IsoMode::Fraction(0.5));
@@ -544,10 +558,10 @@ mod tests {
         assert_eq!(back.crop, s.crop);
         assert_eq!(back.markers, s.markers);
         assert_eq!(back.highlight, s.highlight);
-        assert_eq!(back.highlight_magnetic, s.highlight_magnetic);
+        assert_eq!((back.highlight_magnetic, back.moment_arrows), (s.highlight_magnetic, Some(0.8)));
         // A scene saved before these fields existed still loads.
         let mut old = serde_json::to_value(&s).unwrap();
-        for k in ["channel", "crop", "atom_scale", "markers", "show_bonds", "flip", "show_surfaces", "glyphs", "highlight", "highlight_magnetic"] {
+        for k in ["channel", "crop", "atom_scale", "markers", "show_bonds", "flip", "show_surfaces", "glyphs", "highlight", "highlight_magnetic", "moment_arrows"] {
             old.as_object_mut().unwrap().remove(k);
         }
         let back: Scene = serde_json::from_value(old).unwrap();
@@ -555,7 +569,7 @@ mod tests {
         assert!(back.markers.is_empty());
         assert!(!back.show_bonds && !back.flip && back.show_surfaces);
         assert_eq!(back.glyphs.mode, GlyphMode::Off);
-        assert!(back.highlight.is_empty() && back.highlight_magnetic.is_none());
+        assert!(back.highlight.is_empty() && back.highlight_magnetic.is_none() && back.moment_arrows.is_none());
     }
 
     #[test]

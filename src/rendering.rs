@@ -2,6 +2,7 @@ pub mod band_plot;
 pub mod bsf_plot;
 pub mod colormap;
 pub mod dos_plot;
+pub mod fonts;
 pub mod mpl_style;
 pub mod export;
 pub mod figure;

@@ -437,7 +437,8 @@ fn difference(bands: &Raw, scf: &Raw) -> Option<f64> {
         let Some(j) = scf.kpoints.iter().position(|q| {
             (0..3).all(|x| {
                 let d = k[x] - q[x];
-                (d - d.round()).abs() < 1e-5
+                // An OUTCAR has four decimals.
+                (d - d.round()).abs() < 1e-4
             })
         }) else {
             continue;
@@ -466,7 +467,8 @@ pub(crate) struct Scf {
 
 /// The self-consistent run a band run at `path` started from.
 /// Looked for beside it, in the folder above and in that folder's other
-/// subfolders: every vasprun.xml, or the EIGENVAL of a folder without one.
+/// subfolders: every vasprun.xml, or the EIGENVAL of a folder without one,
+/// or its OUTCAR when it has neither.
 /// Of several, the newest no later than the band run.
 pub(crate) fn find_scf(path: &Path, bands: &Raw, notes: &mut Vec<String>, cancelled: &dyn Fn() -> bool) -> Option<Scf> {
     if bands.atoms.is_empty() {
@@ -496,7 +498,7 @@ pub(crate) fn find_scf(path: &Path, bands: &Raw, notes: &mut Vec<String>, cancel
             .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("vasprun") && n.ends_with(".xml")))
             .collect();
         if files.is_empty() {
-            files.push(dir.join("EIGENVAL"));
+            files.extend(["EIGENVAL", "OUTCAR"].map(|n| dir.join(n)).into_iter().find(|p| p.is_file()));
         }
         for p in files {
             if cancelled() {
@@ -512,6 +514,8 @@ pub(crate) fn find_scf(path: &Path, bands: &Raw, notes: &mut Vec<String>, cancel
                 }
                 let Ok(f) = std::fs::File::open(&p) else { continue };
                 read(io::BufReader::with_capacity(1 << 20, f), None, cancelled).ok().flatten()
+            } else if p.ends_with("OUTCAR") {
+                crate::io::eigenval::read_outcar(&p).ok().filter(|r| r.icharg.is_some_and(|c| c < 10) && r.atoms == bands.atoms)
             } else {
                 crate::io::eigenval::read_eigenval(&p).ok().filter(|r| r.icharg.is_some_and(|c| c < 10) && r.atoms == bands.atoms)
             };

@@ -113,6 +113,7 @@ Surfaces are watertight (no pinholes) and continue seamlessly across cell faces.
   * **Label only**: just the text.
 
   Ring, dot and label-only markers place their label beside the point, outside the atom drawn there, on the side that covers the fewest other labels and the fewest atoms in front of it. Rings, dots and labels are drawn over the picture on screen and, in exported PDF and SVG figures, as vector paths and text with a thin white halo. Cube markers keep the look they always had.
+* **Moment arrows** draws the moments of the OUTCAR's last magnetization table (LORBIT set) as arrows through the atoms: red along the spin axis, blue against it. The number is the length outside the atom in Å per μ<sub>B</sub>. Collinear moments point along *z*; those of a non-collinear run are drawn in the frame of `SAXIS`. **Reverse sign** turns them too.
 * **Highlight magnetic sites** colours the atoms whose moment in the run's OUTCAR exceeds 0.5 μB, for example the Ce³⁺ of a polaron. The moments come from the OUTCAR's last magnetization table, or from the DFT+U shells when it has none. Individual atoms can be recoloured or resized in a scene file (see below).
 
 ### Orbital glyphs (DFT+U)
@@ -155,6 +156,7 @@ Scene keys for labelling a figure. All of them are optional; a scene without the
 | `markers[].anchor` | `"above"` (default), `"below"`, `"left"`, `"right"` or `"auto"`. |
 | `markers[].label_offset` | `[dx, dy]` in points, right and down, applied after anchoring. |
 | `highlight[]` | `{"index": N}` (from 1, file order) or `{"frac": [x, y, z]}` (the atom within 0.3 Å), with optional `"color": [r, g, b]` and `"scale"` (radius factor, default 1). |
+| `moment_arrows` | Å per μ<sub>B</sub>: the site moments as arrows. |
 | `highlight_magnetic` | `{"threshold": 0.5, "color": [r, g, b], "scale": 1}`: every site with \|m\| above the threshold. |
 
 For example, to label the vacancy, the two Ce³⁺ of a polaron pair and one O ligand, with the Ce³⁺ drawn in gold:

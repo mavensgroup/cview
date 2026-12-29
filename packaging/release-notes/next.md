@@ -21,9 +21,17 @@
   vacuum level on each side, work function, ionisation energy and electron
   affinity, with a warning when the vacuum is not flat (as when the file was
   written with `LVTOT` instead of `LVHAR`).
-- **Bonds** in density slices.
+- **Bonds** in density slices, and **moment arrows** in the 3D page of the Charge
+  Density window.
+- E_F for a band run is also found in a self-consistent run that left only an
+  `OUTCAR`.
 - A band run that does not agree with its self-consistent run is explained in
   the System Log (often a missing `LMAXMIX`).
+
+### Changed
+
+- matplotlib's DejaVu fonts come with CView: figures in its default and
+  SciencePlots styles look the same on Windows, macOS and Linux.
 
 ### Fixed
 

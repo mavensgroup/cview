@@ -53,7 +53,7 @@ In this order:
 - [x] **LAMMPS molecular systems**: elements, molecules and bonds from the
   data file, chains made whole across the box, lines and backbone-tube views
   coloured by molecule.
-- [ ] Magnetic moment arrows in the 3D charge density window.
+- [x] Magnetic moment arrows in the 3D charge density window.
 - [ ] **Thermal ellipsoids** from anisotropic displacement parameters in CIF.
 - [ ] Overlay two structures in one view.
 
@@ -85,8 +85,7 @@ In this order:
 - [x] Bands from `KPOINTS_OPT` (VASP 6); checked on a VASP 6.4.1 file only.
 - [x] Spin direction in spin–orbit (non-collinear) runs: spin x, y, z of the
   DOS, and bands coloured by it; checked on a WS₂ monolayer.
-- [ ] E_F for a band run from a self-consistent run that left only an OUTCAR
-  (a vasprun.xml or EIGENVAL is needed now).
+- [x] E_F for a band run from a self-consistent run that left only an OUTCAR.
 - [x] **VASP density of states** (DOSCAR): total, per species group and
   per orbital; totals and moments from VASP's running count.
 - [x] VASP DOS from `vasprun.xml` (streamed, stops at `</dos>`).
@@ -95,8 +94,8 @@ In this order:
 - [x] One plot layer for all line plots (`rendering/plot.rs`), with
   **Matplotlib Script** export (the same figure as a matplotlib script + CSV).
 - [x] XRD pattern on the plot layer; the `plotters` crate is gone.
-- [ ] Ship matplotlib's DejaVu Sans/Serif with CView so styles render with
-  the same fonts on every system.
+- [x] matplotlib's DejaVu Sans/Serif come with CView, so styles render with the
+  same fonts on every system.
 - [x] DOS and fat bands of chosen atoms (near a defect, say) and of single
   orbitals (VASP). SPR-KKR's `.dos` has only types and s, p, d, f.
 - [x] **Band structure** from VASP `vasprun.xml`: streamed, path corners
