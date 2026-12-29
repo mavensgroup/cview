@@ -18,6 +18,7 @@
     - [Density of States](guide/dos.md)
     - [Band Structure](guide/bands.md)
     - [Bloch Spectral Function](guide/bsf.md)
+    - [Fermi Surface](guide/fermi.md)
 
 - [Building Structures](guide/building.md)
     - [Supercells](guide/supercells.md)

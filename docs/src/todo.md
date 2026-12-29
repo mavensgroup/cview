@@ -11,7 +11,8 @@ In this order:
   axis, matching colours for atom types and orbitals, spin in both panels.
 - [x] **Band gap** readout: band edges and their k-points, direct or indirect,
   each spin channel, effective masses.
-- [ ] Fermi surfaces from BXSF files.
+- [x] **Fermi surfaces** from BXSF files, cut at the Brillouin zone, by band or
+  Fermi velocity, both spins, with electron count and moment.
 - [ ] Phonon mode animation.
 - [ ] Planar-averaged potential and work function of slabs, from `LOCPOT`.
 

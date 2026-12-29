@@ -64,6 +64,8 @@ pub struct MeshData<'a> {
     pub indices: &'a [u32],
     /// Ambient occlusion per vertex (1 = open), if computed.
     pub ao: Option<&'a [f32]>,
+    /// A colour per vertex instead of the material's.
+    pub colors: Option<&'a [[f32; 3]]>,
 }
 
 /// How a mesh is shaded. Opacity below 1 draws it with order-independent
@@ -71,6 +73,8 @@ pub struct MeshData<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
     pub color: [f32; 3],
+    /// The side the normals point away from.
+    pub back: [f32; 3],
     pub opacity: f32,
 }
 
@@ -396,16 +400,19 @@ const MESH_VS: &str = r#"#version 330 core
 layout(location = 0) in vec3 pos;
 layout(location = 1) in vec3 nrm;
 layout(location = 2) in float ao;
+layout(location = 3) in vec4 tint;
 uniform mat4 view;
 uniform mat4 proj;
 out vec3 v_n;
 out vec3 v_pos;
 out float v_ao;
+out vec4 v_tint;
 void main() {
     vec4 p = view * vec4(pos, 1.0);
     v_n = mat3(view) * nrm;
     v_pos = p.xyz;
     v_ao = ao;
+    v_tint = tint;
     gl_Position = proj * p;
 }
 "#;
@@ -417,7 +424,9 @@ const MESH_FS: &str = r#"
 in vec3 v_n;
 in vec3 v_pos;
 in float v_ao;
+in vec4 v_tint;
 uniform vec3 color;
+uniform vec3 back;
 uniform float opacity;
 uniform int mode;
 uniform float ao_strength;
@@ -430,7 +439,8 @@ void main() {
     if (dot(clip.xyz, clip.xyz) > 0.0 && dot(clip.xyz, v_pos) > clip.w) discard;
     vec3 n = normalize(v_n);
     if (!gl_FrontFacing) n = -n;          // inner side of an open surface
-    vec3 c = shade(color, n) * mix(1.0, v_ao, ao_strength);
+    vec3 base = v_tint.a > 0.5 ? v_tint.rgb : (gl_FrontFacing ? color : back);
+    vec3 c = shade(base, n) * mix(1.0, v_ao, ao_strength);
     // Edges seen side-on read as more opaque: lobes keep a solid outline.
     float a = opacity >= 0.999 ? 1.0
             : clamp(opacity + (1.0 - opacity) * 0.6 * pow(1.0 - abs(n.z), 3.0), 0.0, 1.0);
@@ -986,6 +996,8 @@ impl GlBackend {
             }
             let c = m.material.color;
             gl.uniform_3_f32(p.loc(gl, "color").as_ref(), c[0], c[1], c[2]);
+            let c = m.material.back;
+            gl.uniform_3_f32(p.loc(gl, "back").as_ref(), c[0], c[1], c[2]);
             gl.uniform_1_f32(p.loc(gl, "opacity").as_ref(), m.material.opacity);
             gl.bind_vertex_array(Some(m.vao));
             gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
@@ -1139,6 +1151,7 @@ impl GpuBackend for GlBackend {
         let gl = &self.gl;
         let material = self.meshes[slot].as_ref().map(|m| m.material).unwrap_or(Material {
             color: [0.9, 0.8, 0.2],
+            back: [0.9, 0.8, 0.2],
             opacity: 1.0,
         });
         unsafe {
@@ -1148,10 +1161,12 @@ impl GpuBackend for GlBackend {
                 gl.delete_buffer(old.ebo);
             }
             let Some(m) = mesh else { return };
-            let mut interleaved: Vec<[f32; 7]> = Vec::with_capacity(m.positions.len());
+            let mut interleaved: Vec<[f32; 11]> = Vec::with_capacity(m.positions.len());
             for (i, (p, n)) in m.positions.iter().zip(m.normals).enumerate() {
                 let ao = m.ao.and_then(|a| a.get(i)).copied().unwrap_or(1.0);
-                interleaved.push([p[0], p[1], p[2], n[0], n[1], n[2], ao]);
+                let c = m.colors.and_then(|c| c.get(i));
+                let t = c.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
+                interleaved.push([p[0], p[1], p[2], n[0], n[1], n[2], ao, t[0], t[1], t[2], t[3]]);
             }
             let (Ok(vao), Ok(vbo), Ok(ebo)) = (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) else {
                 return;
@@ -1160,11 +1175,13 @@ impl GpuBackend for GlBackend {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&interleaved), glow::STATIC_DRAW);
             gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 28, 0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 44, 0);
             gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 28, 12);
+            gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 44, 12);
             gl.enable_vertex_attrib_array(2);
-            gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, 28, 24);
+            gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, 44, 24);
+            gl.enable_vertex_attrib_array(3);
+            gl.vertex_attrib_pointer_f32(3, 4, glow::FLOAT, false, 44, 28);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, as_bytes(m.indices), glow::STATIC_DRAW);
             gl.bind_vertex_array(None);

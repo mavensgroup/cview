@@ -76,4 +76,14 @@ pub fn setup(
         }
     });
     app.add_action(&bsf_action);
+
+    let fermi_action = gtk4::gio::SimpleAction::new("open_fermi", None);
+    let win_weak6 = window.downgrade();
+    let state_c6 = state.clone();
+    fermi_action.connect_activate(move |_, _| {
+        if let Some(win) = win_weak6.upgrade() {
+            crate::ui::fermi_window::show(&win, state_c6.clone(), None);
+        }
+    });
+    app.add_action(&fermi_action);
 }

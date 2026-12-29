@@ -415,7 +415,7 @@ fn nearest(xs: &[f64], x: f64) -> usize {
 }
 
 /// x, y, width, height, pt.
-type Rect = (f64, f64, f64, f64);
+pub type Rect = (f64, f64, f64, f64);
 
 /// The tags there is room for in `f`, each with its box.
 fn placed_tags<'a>(cr: &cairo::Context, p: &'a Plot, st: &Style, f: &Frame) -> Vec<(&'a Tag, Rect)> {
@@ -2070,6 +2070,80 @@ fn layout_tight(cr: &cairo::Context, p: &Plot, title: &str, st: &Style) -> Row {
     row
 }
 
+/// A picture with a legend above it and a colour bar beside it, in the
+/// style of the plots: a Fermi surface.
+pub struct Picture {
+    /// Width / height of the picture.
+    pub aspect: f64,
+    /// (cycle colour, name).
+    pub legend: Vec<(usize, String)>,
+    /// (scale, colour map, label).
+    pub bar: Option<(Norm, String, String)>,
+}
+
+/// Where the picture goes on its page, pt: the page (the style's figure size
+/// at most, cut to what is on it) and the picture's box.
+pub struct PicturePage {
+    pub page: (f64, f64),
+    pub picture: Rect,
+    legend: Option<(Rect, usize)>,
+    bar: Option<Bar>,
+}
+
+fn picture_entries(p: &Picture) -> Vec<Entry> {
+    p.legend.iter().map(|(c, l)| Entry { label: l.clone(), ink: Ink::Cycle(*c), handle: Handle::Ribbon }).collect()
+}
+
+pub fn picture_page(cr: &cairo::Context, p: &Picture, st: &Style) -> PicturePage {
+    let (w, h) = st.size_pt();
+    let entries = picture_entries(p);
+    let room = w - 2.0 * TIGHT_PAD;
+    let legend = (!entries.is_empty()).then(|| legend_above_size(cr, st, &entries, room));
+    let top = TIGHT_PAD + legend.map_or(0.0, |l| l.1 + LEGEND_GAP * st.legend.fontsize);
+    let (bar_w, bar_gap) = bar_size(st);
+    let height = h - top - TIGHT_PAD;
+    let ticks = p.bar.as_ref().map(|(norm, _, label)| {
+        let t = colorbar_ticks(*norm, 0.8 * height, st);
+        let decor = colorbar_decor(cr, st, &t, label);
+        (t, decor)
+    });
+    let beside = ticks.as_ref().map_or(0.0, |t| 2.0 * bar_gap + bar_w + t.1);
+    let pw = (room - beside).min(height * p.aspect).max(20.0);
+    let ph = pw / p.aspect;
+    // The legend may be wider than the picture.
+    let content = (pw + beside).max(legend.map_or(0.0, |l| l.0));
+    let left = TIGHT_PAD + 0.5 * (content - pw - beside);
+    let page = (content + 2.0 * TIGHT_PAD, top + ph + TIGHT_PAD);
+    let bar = ticks.zip(p.bar.as_ref()).map(|((t, _), (_, _, label))| {
+        Bar::new(cr, st, label, t, (left + pw + 2.0 * bar_gap, top + 0.1 * ph, bar_w, 0.8 * ph), page.1)
+    });
+    let legend = legend.map(|(lw, lh, columns)| ((TIGHT_PAD + 0.5 * (content - lw), TIGHT_PAD, lw, lh), columns));
+    PicturePage { page, picture: (left, top, pw, ph), legend, bar }
+}
+
+/// Draw the page: its colour, the legend and the colour bar; `paint` draws
+/// the picture into its box.
+pub fn draw_picture(cr: &cairo::Context, p: &Picture, st: &Style, paint: &dyn Fn(&cairo::Context, Rect)) {
+    let l = picture_page(cr, p, st);
+    mpl::set_color(cr, st.figure_facecolor);
+    cr.rectangle(0.0, 0.0, l.page.0, l.page.1);
+    cr.fill().ok();
+    paint(cr, l.picture);
+    if let Some((at, columns)) = l.legend {
+        draw_legend_above(cr, st, &picture_entries(p), columns, at);
+    }
+    if let (Some(bar), Some((norm, cmap, label))) = (&l.bar, &p.bar) {
+        draw_colorbar(cr, st, (*norm, cmap), label, (false, false), bar);
+    }
+}
+
+/// `draw_picture` into a PDF, SVG or PNG (by extension), at the style's
+/// `savefig.dpi`.
+pub fn save_picture(path: &std::path::Path, p: &Picture, st: &Style, paint: &dyn Fn(&cairo::Context, Rect)) -> Result<(), String> {
+    let page = measuring().map(|cr| picture_page(&cr, p, st).page).ok_or("cannot measure the page")?;
+    write_page(path, page, st, &|cr| draw_picture(cr, p, st, paint))
+}
+
 /// The page a row of panels is drawn on, pt: the style's figure size, less
 /// what a `tight` map leaves of it.
 pub fn page_size(panels: &[Plot], titles: &[String], st: &Style) -> (f64, f64) {
@@ -2092,19 +2166,25 @@ pub fn save(path: &std::path::Path, p: &Plot, st: &Style) -> Result<(), String> 
 
 /// `save` for a row of panels (`draw_row`).
 pub fn save_row(path: &std::path::Path, panels: &[Plot], titles: &[String], st: &Style) -> Result<(), String> {
+    write_page(path, page_size(panels, titles, st), st, &|cr| {
+        draw_row(cr, panels, titles, st, None);
+    })
+}
+
+/// A page of the size given (pt) as PDF, SVG or PNG.
+fn write_page(path: &std::path::Path, (w, h): (f64, f64), st: &Style, draw: &dyn Fn(&cairo::Context)) -> Result<(), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let (w, h) = page_size(panels, titles, st);
     match ext.as_str() {
         "pdf" => {
             let s = cairo::PdfSurface::new(w, h, path).map_err(|e| e.to_string())?;
             let cr = cairo::Context::new(&s).map_err(|e| e.to_string())?;
-            draw_row(&cr, panels, titles, st, None);
+            draw(&cr);
             s.finish();
         }
         "svg" => {
             let s = cairo::SvgSurface::new(w, h, Some(path)).map_err(|e| e.to_string())?;
             let cr = cairo::Context::new(&s).map_err(|e| e.to_string())?;
-            draw_row(&cr, panels, titles, st, None);
+            draw(&cr);
             s.finish();
         }
         "png" => {
@@ -2113,7 +2193,7 @@ pub fn save_row(path: &std::path::Path, panels: &[Plot], titles: &[String], st: 
                 .map_err(|e| e.to_string())?;
             let cr = cairo::Context::new(&s).map_err(|e| e.to_string())?;
             cr.scale(k, k);
-            draw_row(&cr, panels, titles, st, None);
+            draw(&cr);
             drop(cr);
             let mut png = Vec::new();
             s.write_to_png(&mut png).map_err(|e| e.to_string())?;

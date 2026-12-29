@@ -47,6 +47,13 @@ pub fn open_path(ctx: &OpenContext, path_str: &str) {
         }
         return;
     }
+    if io::bxsf::sniff(path_str) {
+        // Bands on a k-grid: the Post-process window.
+        if let Some(win) = ctx.window.upgrade() {
+            crate::ui::fermi_window::show(&win, st_rc, Some(std::path::PathBuf::from(path_str)));
+        }
+        return;
+    }
     if io::is_bands_file(path_str) {
         // An EIGENVAL or PROCAR: the Post-process window.
         if let Some(win) = ctx.window.upgrade() {

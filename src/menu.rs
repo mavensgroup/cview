@@ -166,6 +166,7 @@ pub fn build_menu_and_actions(
     post_electronic.append(Some("Density of States..."), Some("app.open_dos"));
     post_electronic.append(Some("Band Structure..."), Some("app.open_bands"));
     post_electronic.append(Some("Bloch Spectral Function..."), Some("app.open_bsf"));
+    post_electronic.append(Some("Fermi Surface..."), Some("app.open_fermi"));
     post_menu.append_section(Some("Electronic"), &post_electronic);
     root_model.append_submenu(Some("Post-process"), &post_menu);
 

@@ -5,6 +5,7 @@ pub mod bands;
 pub mod dos;
 pub mod spectral;
 pub mod elements;
+pub mod fermi;
 pub mod mesh_grid;
 pub mod miller;
 pub mod orbital;

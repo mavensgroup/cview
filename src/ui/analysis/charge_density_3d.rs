@@ -2893,6 +2893,7 @@ fn prepare_with(backend: &mut GlBackend, v: &mut View) {
                     normals: &l.mesh.normals,
                     indices: &l.mesh.indices,
                     ao: l.ao.as_deref(),
+                    colors: None,
                 }),
             );
         }
@@ -2907,15 +2908,16 @@ fn prepare_with(backend: &mut GlBackend, v: &mut View) {
                     normals: &m.normals,
                     indices: &m.indices,
                     ao: None,
+                    colors: None,
                 }),
             );
         }
         v.glyphs_dirty = false;
     }
-    backend.set_mesh_material(0, Material { color: v.color_pos, opacity: v.opacity });
-    backend.set_mesh_material(1, Material { color: v.color_neg, opacity: v.opacity });
-    backend.set_mesh_material(GLYPH_SLOT, Material { color: v.glyphs.color_pos, opacity: 1.0 });
-    backend.set_mesh_material(GLYPH_SLOT + 1, Material { color: v.glyphs.color_neg, opacity: 1.0 });
+    backend.set_mesh_material(0, Material { color: v.color_pos, back: v.color_pos, opacity: v.opacity });
+    backend.set_mesh_material(1, Material { color: v.color_neg, back: v.color_neg, opacity: v.opacity });
+    backend.set_mesh_material(GLYPH_SLOT, Material { color: v.glyphs.color_pos, back: v.glyphs.color_pos, opacity: 1.0 });
+    backend.set_mesh_material(GLYPH_SLOT + 1, Material { color: v.glyphs.color_neg, back: v.glyphs.color_neg, opacity: 1.0 });
     backend.set_ao_strength(if v.ao { v.ao_strength } else { 0.0 });
     apply_section(backend, v);
 }
