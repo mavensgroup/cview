@@ -118,6 +118,7 @@ pub(crate) struct Raw {
     /// Element and type of each ion; empty when unknown.
     pub atoms: Vec<(String, usize)>,
     pub efermi: Option<f64>,
+    pub nelect: Option<f64>,
     /// The atoms of the last component of the weights, when chosen.
     pub picked: Vec<usize>,
     pub notes: Vec<String>,
@@ -215,6 +216,8 @@ fn read(r: impl BufRead, fat: Option<&Fat>, cancelled: &dyn Fn() -> bool) -> io:
                         out.noncollinear |= truthy;
                     } else if t.contains("name=\"ICHARG\"") {
                         out.icharg = v.parse().ok();
+                    } else if t.contains("name=\"NELECT\"") {
+                        out.nelect = fortran_float(v);
                     } else if t.contains("name=\"SYSTEM\"") && out.system.is_empty() {
                         out.system = v.to_string();
                     } else if t.contains("name=\"divisions\"") && in_kpoints {
@@ -417,19 +420,19 @@ pub(crate) fn label_of(k: &[f64; 3], known: &[([f64; 3], String)]) -> Option<Str
         .map(|(_, l)| l.clone())
 }
 
-/// True when a band run and a self-consistent run have the same potential:
-/// same cell, atoms and spins, and the same band energies (below E_F, to
-/// 0.02 eV) at a k-point both have. False when they share none: then
-/// nothing proves it.
-fn same_potential(bands: &Raw, scf: &Raw) -> bool {
-    let (Some(a), Some(b)) = (bands.basis, scf.last_basis) else { return false };
+/// How far (eV) the band energies below E_F of a band run and a
+/// self-consistent run of the same crystal differ at most, at the k-points
+/// both have. None for another cell, atoms or spins, or no common k-point:
+/// then nothing can be said.
+fn difference(bands: &Raw, scf: &Raw) -> Option<f64> {
+    let (Some(a), Some(b)) = (bands.basis, scf.last_basis) else { return None };
     let close = a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-3);
     if !close || bands.atoms != scf.atoms || bands.noncollinear != scf.noncollinear || bands.set().eigen.len() != scf.main.eigen.len() {
-        return false;
+        return None;
     }
-    let Some(ef) = scf.efermi else { return false };
+    let ef = scf.efermi?;
     let (bands, scf) = (bands.set(), &scf.main);
-    let mut shared = false;
+    let mut largest: Option<f64> = None;
     for (i, k) in bands.kpoints.iter().enumerate() {
         let Some(j) = scf.kpoints.iter().position(|q| {
             (0..3).all(|x| {
@@ -440,28 +443,39 @@ fn same_potential(bands: &Raw, scf: &Raw) -> bool {
             continue;
         };
         for (s, t) in bands.eigen.iter().zip(&scf.eigen) {
-            let (Some(x), Some(y)) = (s.get(i), t.get(j)) else { return false };
+            let (x, y) = (s.get(i)?, t.get(j)?);
             for (e, f) in x.iter().zip(y).filter(|(_, f)| **f < ef) {
-                if (e - f).abs() > 0.02 {
-                    return false;
-                }
-                shared = true;
+                largest = Some(largest.unwrap_or(0.0).max((e - f).abs()));
             }
         }
     }
-    shared
+    largest
 }
 
-/// The self-consistent run a band run at `path` started from: E_F and file.
+/// Two runs whose bands agree this well have the same potential, eV.
+const SAME_POTENTIAL: f64 = 0.02;
+
+/// The self-consistent run of a band run: E_F, file, and each band's range
+/// on its k-mesh.
+#[derive(Default)]
+pub(crate) struct Scf {
+    pub efermi: f64,
+    pub file: PathBuf,
+    pub ranges: Vec<Vec<(f64, f64)>>,
+}
+
+/// The self-consistent run a band run at `path` started from.
 /// Looked for beside it, in the folder above and in that folder's other
 /// subfolders: every vasprun.xml, or the EIGENVAL of a folder without one.
 /// Of several, the newest no later than the band run.
-pub(crate) fn find_scf(path: &Path, bands: &Raw, cancelled: &dyn Fn() -> bool) -> Option<(f64, PathBuf)> {
+pub(crate) fn find_scf(path: &Path, bands: &Raw, notes: &mut Vec<String>, cancelled: &dyn Fn() -> bool) -> Option<Scf> {
     if bands.atoms.is_empty() {
         return None;
     }
     let path = path.canonicalize().ok()?;
     let own = path.parent()?;
+    // A run of this crystal whose bands are others.
+    let mut refused: Option<(f64, PathBuf)> = None;
     let mut dirs = vec![own.to_path_buf()];
     if let Some(up) = own.parent() {
         dirs.push(up.to_path_buf());
@@ -472,7 +486,7 @@ pub(crate) fn find_scf(path: &Path, bands: &Raw, cancelled: &dyn Fn() -> bool) -
     }
     let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let t0 = when(&path)?;
-    let mut best: Option<(std::time::SystemTime, f64, PathBuf)> = None;
+    let mut best: Option<(std::time::SystemTime, Scf)> = None;
     for dir in dirs {
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .into_iter()
@@ -502,12 +516,30 @@ pub(crate) fn find_scf(path: &Path, bands: &Raw, cancelled: &dyn Fn() -> bool) -
                 crate::io::eigenval::read_eigenval(&p).ok().filter(|r| r.icharg.is_some_and(|c| c < 10) && r.atoms == bands.atoms)
             };
             let Some(raw) = raw else { continue };
-            if let (Some(ef), true) = (raw.efermi, same_potential(bands, &raw)) {
-                best = Some((t, ef, p));
+            let Some(off) = difference(bands, &raw) else { continue };
+            if off > SAME_POTENTIAL {
+                if refused.as_ref().is_none_or(|r| off < r.0) {
+                    refused = Some((off, p));
+                }
+                continue;
+            }
+            if let Some(ef) = raw.efermi {
+                let bands = raw.main.eigen.first().and_then(|s| s.first()).map_or(0, Vec::len);
+                let of = |s: &Vec<Vec<f64>>| (0..bands).map(|b| s.iter().filter_map(|k| k.get(b).copied()).collect()).collect::<Vec<Vec<f64>>>();
+                let ranges = crate::physics::analysis::band_gap::ranges(&raw.main.eigen.iter().map(of).collect::<Vec<_>>());
+                best = Some((t, Scf { efermi: ef, file: p, ranges }));
             }
         }
     }
-    best.map(|(_, ef, p)| (ef, p))
+    if let (None, Some((off, p))) = (&best, refused.filter(|r| r.0 < 1.0)) {
+        notes.push(format!(
+            "the self-consistent run {} is of this crystal, but its band energies differ from these by up to {off:.2} eV at \
+             k-points both have, so its E_F was not taken. If this run started from its CHGCAR, the CHGCAR lacked part of the \
+             PAW occupancies: with d or f electrons the self-consistent run needs LMAXMIX = 4 (d) or 6 (f)",
+            p.display()
+        ));
+    }
+    best.map(|b| b.1)
 }
 
 /// From the head of a vasprun.xml: a self-consistent run (ICHARG < 10) of
@@ -552,8 +584,8 @@ fn heaviest(w: &Weights, types: usize) -> Option<(usize, f64)> {
     best
 }
 
-pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>) -> io::Result<Bands> {
-    let Raw { format, system, noncollinear, icharg, main, opt, basis, rec, atoms, efermi, picked, mut notes, .. } = raw;
+pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<Scf>) -> io::Result<Bands> {
+    let Raw { format, system, noncollinear, icharg, main, opt, basis, rec, atoms, efermi, nelect, picked, mut notes, .. } = raw;
     let from_opt = opt.is_some();
     let KSet { divisions, line_mode, mesh, mut kpoints, kweights, mut eigen, mut weights } = opt.unwrap_or(main);
     if eigen.is_empty() || eigen[0].is_empty() {
@@ -651,7 +683,7 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
         )));
     }
     if broken > 0 {
-        notes.push(format!("{broken} of the projections in the file are not numbers: fat-band dots that need them are left out"));
+        notes.push(format!("{broken} of the projections in the file are not numbers: fat-band ribbons that need them are left out"));
     }
     if icharg.is_some_and(|c| c >= 10) && scf.is_none() {
         notes.push(format!(
@@ -660,7 +692,7 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
             icharg.unwrap_or(11)
         ));
     }
-    if let Some((ef, from)) = &scf {
+    if let Some(Scf { efermi: ef, file: from, .. }) = &scf {
         notes.push(format!(
             "energies are measured from E_F = {ef} eV of the self-consistent run {}; this run's own E_F ({} eV) comes \
              from the path's k-points only",
@@ -680,7 +712,7 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
         g.push(("All atoms".into(), weights.as_ref().map_or(0, |_| 1)));
     }
     let mut components: Vec<BandComponent> = Vec::new();
-    let mut add = |label: String, atoms: usize, picked: bool| {
+    let mut add = |label: String, atoms: usize, picked: Vec<usize>| {
         let columns = weights.as_ref().map_or(Vec::new(), |w| w.columns_of(components.len()));
         let mut ls: Vec<usize> = weights.as_ref().map_or(Vec::new(), |w| columns.iter().map(|&m| w.ls[m]).collect());
         ls.dedup();
@@ -692,7 +724,7 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
         } else {
             el.clone()
         };
-        add(label, *n, false);
+        add(label, *n, Vec::new());
     }
     let elements: Vec<String> = groups(&atoms).1.iter().map(|&i| g[i].0.clone()).collect();
     if !picked.is_empty() && weights.is_some() {
@@ -700,14 +732,17 @@ pub(crate) fn to_bands(raw: Raw, dir: Option<&Path>, scf: Option<(f64, PathBuf)>
             [a] => format!("{}{}", elements.get(*a).map_or("atom ", String::as_str), a + 1),
             many => format!("atoms {}", atoms_text(many)),
         };
-        add(label, picked.len(), true);
+        add(label, picked.len(), picked.clone());
     }
     debug_assert!(!noncollinear || weights.as_ref().is_none_or(|w| w.channels == 4));
     Ok(Bands {
         format,
         system: if system == "unknown system" { String::new() } else { system },
         efermi,
-        scf_efermi: scf,
+        scf_ranges: scf.as_ref().map(|s| s.ranges.clone()),
+        scf_efermi: scf.map(|s| (s.efermi, s.file)),
+        electrons: nelect,
+        noncollinear,
         spins: energy.len(),
         kpoints,
         distance,
@@ -734,11 +769,13 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
 
 /// From a read file to its bands: the self-consistent E_F, labels, names.
 pub(crate) fn finish(raw: Raw, path: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Option<Bands>> {
-    let scf = if raw.icharg.is_some_and(|c| c >= 10) { find_scf(path, &raw, cancelled) } else { None };
+    let mut found = Vec::new();
+    let scf = if raw.icharg.is_some_and(|c| c >= 10) { find_scf(path, &raw, &mut found, cancelled) } else { None };
     if cancelled() {
         return Ok(None);
     }
     let mut b = to_bands(raw, path.parent(), scf)?;
+    b.notes.append(&mut found);
     if b.system.is_empty() {
         b.system = path.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
     }
@@ -838,7 +875,7 @@ mod tests {
         let fat = Fat { atoms: vec![0, 2] };
         let b = to_bands(read(io::Cursor::new(sample()), Some(&fat), &|| false).unwrap().unwrap(), None, None).unwrap();
         let c = &b.components[2];
-        assert_eq!((c.label.as_str(), c.atoms, c.picked, &c.ls), ("atoms 1, 3", 2, true, &vec![0, 1]));
+        assert_eq!((c.label.as_str(), c.atoms, &c.picked, &c.ls), ("atoms 1, 3", 2, &vec![0, 2], &vec![0, 1]));
         let w = b.weights.as_ref().unwrap();
         // H s, and one O's p_y at band 2; the types are unchanged.
         assert!((w.get(2, Orbital::L(0), 0, (0, 0, 0)) - 0.5).abs() < 1e-6);

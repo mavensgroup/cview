@@ -270,11 +270,11 @@ struct XmlBands {
     a_bohr: [[f64; 3]; 3],
     /// Species labels per atom in ATOMIC_POSITIONS order (`"Fe"`, `"Fe1"`, ...).
     atom_labels: Vec<String>,
-    lsda: bool,
     noncolin: bool,
     is_mesh: bool,
     efermi: Option<f64>,
     vbm: Option<f64>,
+    nelec: Option<f64>,
     /// Cartesian k-points in `2π / alat`.
     k_cart: Vec<[f64; 3]>,
     kweights: Vec<f64>,
@@ -319,6 +319,7 @@ fn read_xml_bands(path: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Optio
     let mut is_mesh = false;
     let mut efermi: Option<f64> = None;
     let mut vbm: Option<f64> = None;
+    let mut nelec: Option<f64> = None;
     let mut k_cart: Vec<[f64; 3]> = Vec::new();
     let mut kweights: Vec<f64> = Vec::new();
     let mut eigen_up: Vec<Vec<f64>> = Vec::new();
@@ -526,6 +527,8 @@ fn read_xml_bands(path: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Optio
                     efermi = tag_inner(t, "fermi_energy").and_then(fortran_float).map(|ha| ha * HA_EV);
                 } else if t.contains("<highestOccupiedLevel>") {
                     vbm = tag_inner(t, "highestOccupiedLevel").and_then(fortran_float).map(|ha| ha * HA_EV);
+                } else if t.contains("<nelec>") {
+                    nelec = tag_inner(t, "nelec").and_then(fortran_float);
                 } else if t.contains("<monkhorst_pack") {
                     is_mesh = true;
                 }
@@ -601,11 +604,11 @@ fn read_xml_bands(path: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Optio
         alat,
         a_bohr,
         atom_labels,
-        lsda,
         noncolin,
         is_mesh,
         efermi,
         vbm,
+        nelec,
         k_cart,
         kweights,
         eigen,
@@ -1439,6 +1442,7 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
     let p = Path::new(path);
     let dirs = run_dirs_for(p);
     let mut notes: Vec<String> = Vec::new();
+    let (mut electrons, mut noncollinear) = (None, false);
 
     let (format, system, basis, rec, a_bohr, alat, mut atom_labels, efermi, kpoints, kweights, eigen) = if is_filband(path) {
         let (k_cart, e_self) = read_filband_single(p)?;
@@ -1471,6 +1475,7 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
             let b = [0, 1, 2].map(|i| x.a_bohr[i].map(|v| v * BOHR_TO_ANG));
             let r = reciprocal(&b);
             let ef = x.efermi.or(x.vbm);
+            (electrons, noncollinear) = (x.nelec, x.noncolin);
             (x.prefix, Some(b), r, Some(x.a_bohr), Some(x.alat), x.atom_labels, ef)
         } else {
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
@@ -1528,7 +1533,7 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
                 ));
             }
         }
-        let _ = (x.lsda, x.noncolin);
+        (electrons, noncollinear) = (x.nelec, x.noncolin);
         (
             "Quantum ESPRESSO",
             x.prefix,
@@ -1617,14 +1622,14 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
         g.push(("All atoms".into(), weights.as_ref().map_or(0, |_| 1)));
     }
     let mut components: Vec<BandComponent> = Vec::new();
-    let mut add = |label: String, atoms: usize, picked: bool| {
+    let mut add = |label: String, atoms: usize, picked: Vec<usize>| {
         let columns = weights.as_ref().map_or(Vec::new(), |w| w.columns_of(components.len()));
         let mut ls: Vec<usize> = weights.as_ref().map_or(Vec::new(), |w| columns.iter().map(|&m| w.ls[m]).collect());
         ls.dedup();
         components.push(BandComponent { label, atoms, ls, columns, picked });
     };
     for (label, count) in &g {
-        add(label.clone(), *count, false);
+        add(label.clone(), *count, Vec::new());
     }
     let picked = fat.map(|f| f.atoms.clone()).unwrap_or_default();
     if !picked.is_empty() && weights.is_some() {
@@ -1632,7 +1637,7 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
             [a] => format!("{}{}", elements.get(*a).map_or("atom ", String::as_str), a + 1),
             many => format!("atoms {}", atoms_text(many)),
         };
-        add(label, picked.len(), true);
+        add(label, picked.len(), picked.clone());
     }
 
     let system = if !system.is_empty() && system != "pwscf" {
@@ -1649,6 +1654,9 @@ pub fn parse_cancellable(path: &str, fat: Option<&Fat>, cancelled: &dyn Fn() -> 
         system,
         efermi,
         scf_efermi: None,
+        scf_ranges: None,
+        electrons,
+        noncollinear,
         spins,
         kpoints,
         distance,
@@ -1821,7 +1829,7 @@ K_POINTS {crystal_b}
         assert!((w.get(1, Orbital::M(6), 0, (1, 1, 0)) - 0.6).abs() < 1e-5);
         // Picked atom 1 (Fe1) is component 2.
         assert_eq!(b.components.len(), 3);
-        assert!(b.components[2].picked);
+        assert_eq!(b.components[2].picked, [0]);
         assert!((w.get(2, Orbital::L(1), 0, (0, 0, 0)) - 0.7).abs() < 1e-5);
 
         // Each of the files damaged: errors, no panics.

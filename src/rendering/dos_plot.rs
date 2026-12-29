@@ -389,6 +389,8 @@ mod tests {
             system: "MnNi2".into(),
             energy: e.clone(),
             fermi_note: "0 eV".into(),
+            efermi: Some(0.0),
+            on_path: false,
             spins: 2,
             per: "formula unit",
             file_total: None,

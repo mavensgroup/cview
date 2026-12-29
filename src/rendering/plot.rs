@@ -266,6 +266,34 @@ pub struct Plot {
     /// The legend goes above the axes, where the curves fill them.
     /// Otherwise only when every place inside would cover a curve.
     pub legend_above: bool,
+    /// Width of the panel in a row, as a share of the others' (0: 1).
+    pub share: f64,
+    /// The lines run up the axes: their `x` is on the shared y axis (a DOS
+    /// beside bands). Limits, ticks and reference lines are as drawn.
+    pub sideways: bool,
+    /// Points marked by a dot (band edges).
+    pub dots: Vec<(f64, f64)>,
+    pub gap: Option<GapMark>,
+}
+
+/// The band gap in a band plot: from the valence band's top to the
+/// conduction band's bottom, with its size beside it.
+#[derive(Clone, Debug)]
+pub struct GapMark {
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    pub text: String,
+    /// Draw the arrow (not when the edges are in different panels).
+    pub arrow: bool,
+}
+
+/// Diameter of a band edge's dot, pt, and the length and half width of an
+/// arrow's head.
+const DOT: f64 = 4.0;
+const HEAD: (f64, f64) = (3.2, 1.6);
+
+fn share(p: &Plot) -> f64 {
+    if p.share > 0.0 { p.share } else { 1.0 }
 }
 
 /// Fill opacity of filled lines (`fill_between(..., alpha=)`): of a curve in
@@ -427,6 +455,9 @@ struct Axes {
     /// The y label's size (smaller than the style's when it would not fit
     /// the page) and where its middle is.
     ylabel: (f64, f64),
+    /// The x label's size, smaller when it is wider than its panel, and its
+    /// middle, moved to stay on the page.
+    xlabel: (f64, f64),
 }
 
 /// The y label's size and the height of its middle: beside the axes'
@@ -595,7 +626,8 @@ fn place_row(cr: &cairo::Context, panels: &[Plot], titles: &[String], st: &Style
         }
     };
     // The last x label may reach half its width past the axes.
-    let guess = (edge.unwrap_or(w - pad) - left - gap * (n - 1) as f64) / n as f64;
+    let shares: f64 = panels.iter().map(share).sum();
+    let guess = (edge.unwrap_or(w - pad) - left - gap * (n - 1) as f64) * panels.last().map_or(1.0, share) / shares;
     let overhang = panels.last().map_or(0.0, |p| {
         let (t, _, l) = x_axis(p, guess);
         let (x0, x1) = p.xlim;
@@ -605,14 +637,22 @@ fn place_row(cr: &cairo::Context, panels: &[Plot], titles: &[String], st: &Style
         }
     });
     let right = edge.unwrap_or(w - pad - overhang);
-    let aw = ((right - left) - gap * (n - 1) as f64) / n as f64;
+    let unit = ((right - left) - gap * (n - 1) as f64) / shares;
+    let mut next = left;
     let axes: Vec<Axes> = panels
         .iter()
         .enumerate()
         .map(|(i, p)| {
+            let aw = unit * share(p);
             let (x_ticks, x_step, x_labels) = x_axis(p, aw);
             let (x_min, x_max) = if p.xlim.1 > p.xlim.0 { p.xlim } else { (0.0, 1.0) };
-            let l = left + i as f64 * (aw + gap);
+            let l = next;
+            next += aw + gap;
+            let room = if n > 1 { aw + gap } else { w - 2.0 * pad };
+            let long = measure(&p.xlabel, st.label_size).0.max(1e-9);
+            let scale = (room / long).min(1.0);
+            let half = 0.5 * long * scale + 2.0;
+            let xlabel = (st.label_size * scale, (l + 0.5 * aw).clamp(half.min(0.5 * w), (w - half).max(0.5 * w)));
             let mut f = Frame { left: l, right: l + aw, top, bottom, x_min, x_max, y_min, y_max, legend: None };
             if p.aspect_equal && x_max > x_min && y_max > y_min {
                 let ratio = (y_max - y_min) / (x_max - x_min);
@@ -640,6 +680,7 @@ fn place_row(cr: &cairo::Context, panels: &[Plot], titles: &[String], st: &Style
                 first: i == 0,
                 title: titles.get(i).cloned().unwrap_or_default(),
                 ylabel: fit_ylabel(cr, &p.ylabel, st, (f.top, f.bottom), h),
+                xlabel,
             }
         })
         .collect();
@@ -1326,10 +1367,87 @@ fn draw_atoms(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
     cr.restore().ok();
 }
 
+/// Where the gap's size is written: from the arrow's middle, how far to the
+/// right (negative: left) it starts; 0: centred on it, where the arrow is too
+/// flat to have room beside it.
+fn gap_text(cr: &cairo::Context, f: &Frame, g: &GapMark, st: &Style) -> f64 {
+    let (w, h, _) = mpl::extents(&mpl::layout(cr, &g.text, &st.font_family, st.legend.fontsize));
+    let (a, b) = ((f.x(g.from.0), f.y(g.from.1)), (f.x(g.to.0), f.y(g.to.1)));
+    let off = 0.5 * h * ((a.0 - b.0) / (a.1 - b.1).abs().max(1e-6)).abs() + 4.0;
+    let mid = 0.5 * (a.0 + b.0);
+    if !g.arrow || off > 1.5 * h {
+        0.0
+    } else if mid + off + w <= f.right {
+        off
+    } else if mid - off - w >= f.left {
+        -off
+    } else {
+        0.0
+    }
+}
+
+/// Band edges and the gap between them.
+fn draw_gap(cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
+    cr.save().ok();
+    cr.set_dash(&[], 0.0);
+    cr.set_line_cap(cairo::LineCap::Butt);
+    cr.set_line_join(cairo::LineJoin::Miter);
+    let lw = st.axes_linewidth.max(0.5);
+    if let Some(g) = &p.gap {
+        let (a, b) = ((f.x(g.from.0), f.y(g.from.1)), (f.x(g.to.0), f.y(g.to.1)));
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        let shrink = 0.5 * DOT + 1.5;
+        if g.arrow && length > 2.0 * (shrink + HEAD.0) {
+            let u = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+            let (a, b) = ((a.0 + shrink * u.0, a.1 + shrink * u.1), (b.0 - shrink * u.0, b.1 - shrink * u.1));
+            mpl::set_color(cr, st.text_color);
+            cr.set_line_width(lw);
+            cr.move_to(a.0, a.1);
+            cr.line_to(b.0, b.1);
+            for (tip, s) in [(a, 1.0), (b, -1.0)] {
+                let back = (tip.0 + s * HEAD.0 * u.0, tip.1 + s * HEAD.0 * u.1);
+                cr.move_to(back.0 - HEAD.1 * u.1, back.1 + HEAD.1 * u.0);
+                cr.line_to(tip.0, tip.1);
+                cr.line_to(back.0 + HEAD.1 * u.1, back.1 - HEAD.1 * u.0);
+            }
+            cr.stroke().ok();
+        }
+        let off = gap_text(cr, f, g, st);
+        let l = mpl::layout(cr, &g.text, &st.font_family, st.legend.fontsize);
+        let (w, h, _) = mpl::extents(&l);
+        let x = 0.5 * (a.0 + b.0) + if off > 0.0 { off } else if off < 0.0 { off - w } else { -0.5 * w };
+        let y = 0.5 * (a.1 + b.1) - 0.5 * h;
+        if off == 0.0 {
+            // On the arrow: a gap in it.
+            mpl::set_color(cr, st.axes_facecolor);
+            cr.rectangle(x - 1.5, y, w + 3.0, h);
+            cr.fill().ok();
+        }
+        cr.move_to(x, y);
+        pangocairo::functions::layout_path(cr, &l);
+        cr.set_line_join(cairo::LineJoin::Round);
+        mpl::set_color(cr, st.axes_facecolor);
+        cr.set_line_width(1.5 * HALO);
+        cr.stroke_preserve().ok();
+        mpl::set_color(cr, st.text_color);
+        cr.fill().ok();
+    }
+    for d in &p.dots {
+        cr.new_path();
+        cr.arc(f.x(d.0), f.y(d.1), 0.5 * DOT, 0.0, std::f64::consts::TAU);
+        mpl::set_color(cr, st.axes_facecolor);
+        cr.set_line_width(2.0 * lw);
+        cr.stroke_preserve().ok();
+        mpl::set_color(cr, st.text_color);
+        cr.fill().ok();
+    }
+    cr.restore().ok();
+}
+
 fn draw_panel(cr: &cairo::Context, p: &Plot, st: &Style, a: Axes, legend_above: bool, hover: Option<f64>) -> Frame {
     let fam = st.font_family.as_str();
     let (xt, yt) = (&st.xtick, &st.ytick);
-    let Axes { mut f, x_ticks, x_step, x_labels, y_ticks, y_step, y_labels, xtl_h, ytl_w, first, title, ylabel } = a;
+    let Axes { mut f, x_ticks, x_step, x_labels, y_ticks, y_step, y_labels, xtl_h, ytl_w, first, title, ylabel, xlabel } = a;
     let (x_min, x_max, y_min, y_max) = (f.x_min, f.x_max, f.y_min, f.y_max);
     if f.right - f.left < 10.0 || f.bottom - f.top < 10.0 {
         return f;
@@ -1401,8 +1519,11 @@ fn draw_panel(cr: &cairo::Context, p: &Plot, st: &Style, a: Axes, legend_above: 
     cr.save().ok();
     cr.rectangle(f.left, f.top, f.right - f.left, f.bottom - f.top);
     cr.clip();
-    let margin = (x_max - x_min) * 0.02;
-    let visible = |x: f64| x >= x_min - margin && x <= x_max + margin;
+    // Along the lines' own x axis.
+    let (from, to) = if p.sideways { (y_min, y_max) } else { (x_min, x_max) };
+    let margin = (to - from) * 0.02;
+    let visible = |x: f64| x >= from - margin && x <= to + margin;
+    let at = |x: f64, y: f64| if p.sideways { (f.x(y), f.y(x)) } else { (f.x(x), f.y(y)) };
     let path = |cr: &cairo::Context, l: &Line| {
         let mut first = true;
         for (&x, &y) in l.x.iter().zip(&l.y) {
@@ -1413,11 +1534,12 @@ fn draw_panel(cr: &cairo::Context, p: &Plot, st: &Style, a: Axes, legend_above: 
             if !visible(x) {
                 continue;
             }
+            let q = at(x, y);
             if first {
-                cr.move_to(f.x(x), f.y(y));
+                cr.move_to(q.0, q.1);
                 first = false;
             } else {
-                cr.line_to(f.x(x), f.y(y));
+                cr.line_to(q.0, q.1);
             }
         }
     };
@@ -1433,15 +1555,17 @@ fn draw_panel(cr: &cairo::Context, p: &Plot, st: &Style, a: Axes, legend_above: 
     draw_ribbons(cr, &f, p, st);
     cr.set_line_join(cairo::LineJoin::Round);
     for l in p.lines.iter().filter(|l| l.fill) {
-            path(cr, l);
-            let xs: Vec<f64> = l.x.iter().copied().filter(|x| visible(*x)).collect();
-            if let (Some(&x0), Some(&x1)) = (xs.first(), xs.last()) {
-                cr.line_to(f.x(x1), f.y(0.0));
-                cr.line_to(f.x(x0), f.y(0.0));
-                cr.close_path();
+        path(cr, l);
+        let xs: Vec<f64> = l.x.iter().copied().filter(|x| visible(*x)).collect();
+        if let (Some(&x0), Some(&x1)) = (xs.first(), xs.last()) {
+            for x in [x1, x0] {
+                let q = at(x, 0.0);
+                cr.line_to(q.0, q.1);
             }
-            mpl::set_color(cr, with_alpha(ink(st, l.ink), fill_alpha(l.ink)));
-            cr.fill().ok();
+            cr.close_path();
+        }
+        mpl::set_color(cr, with_alpha(ink(st, l.ink), fill_alpha(l.ink)));
+        cr.fill().ok();
     }
     for l in &p.lines {
         path(cr, l);
@@ -1571,7 +1695,7 @@ fn draw_panel(cr: &cairo::Context, p: &Plot, st: &Style, a: Axes, legend_above: 
 
     // --- Axis labels.
     let xl_y = f.bottom + tick_out(xt) + xt.pad + xtl_h + st.label_pad;
-    mpl::text(cr, &p.xlabel, fam, st.label_size, st.label_color, (f.left + f.right) / 2.0, xl_y, Align::Center, Align::Start, false);
+    mpl::text(cr, &p.xlabel, fam, xlabel.0, st.label_color, xlabel.1, xl_y, Align::Center, Align::Start, false);
     if first {
         let yl_x = f.left - tick_out(yt) - yt.pad - ytl_w - st.label_pad;
         mpl::text(cr, &p.ylabel, fam, ylabel.0, st.label_color, yl_x, ylabel.1, Align::Center, Align::End, true);
@@ -1581,6 +1705,7 @@ fn draw_panel(cr: &cairo::Context, p: &Plot, st: &Style, a: Axes, legend_above: 
     }
 
     draw_atoms(cr, &f, p, st);
+    draw_gap(cr, &f, p, st);
 
     // --- Notes and tags.
     for ((text, corner), b) in p.notes.iter().zip(note_boxes(cr, p, st, &f)) {
@@ -1939,7 +2064,7 @@ fn layout_tight(cr: &cairo::Context, p: &Plot, title: &str, st: &Style) -> Row {
         let f = Frame { left, right: left + aw, top, bottom: top + ah, x_min, x_max, y_min, y_max, legend: None };
         let page = (left + aw + right, top + ah + need_bottom + TIGHT_PAD);
         let bar = ticks.zip(mapped.as_ref()).map(|(t, (label, _))| Bar::new(cr, st, label, t, (left + aw + bar_gap, top, bar_w, ah), page.1));
-        let axes = Axes { f, x_ticks, x_step, x_labels, y_ticks, y_step, y_labels, xtl_h, ytl_w, first: true, title: title.to_string(), ylabel: fit_ylabel(cr, &p.ylabel, st, (f.top, f.bottom), page.1) };
+        let axes = Axes { f, x_ticks, x_step, x_labels, y_ticks, y_step, y_labels, xtl_h, ytl_w, first: true, title: title.to_string(), ylabel: fit_ylabel(cr, &p.ylabel, st, (f.top, f.bottom), page.1), xlabel: (st.label_size, left + 0.5 * aw) };
         row = Row { axes: vec![axes], page, bar, legend: None };
     }
     row
@@ -2252,6 +2377,47 @@ fn script_ribbons(s: &mut String, sets: &[(usize, &Ribbon)], st: &Style) {
     }
 }
 
+/// The script's lines for the band edges and the gap.
+fn script_gap(s: &mut String, cr: &cairo::Context, f: &Frame, p: &Plot, st: &Style) {
+    if !p.dots.is_empty() || p.gap.is_some() {
+        s.push_str("from matplotlib.patheffects import withStroke\n\n");
+    }
+    if !p.dots.is_empty() {
+        let list = |k: fn(&(f64, f64)) -> f64| p.dots.iter().map(|d| pyf(k(d))).collect::<Vec<_>>().join(", ");
+        s.push_str(&format!(
+            "ax.plot([{}], [{}], \"o\", ms={DOT}, color=plt.rcParams[\"text.color\"], mew=0, clip_on=False, zorder=5,\n\
+             \x20       path_effects=[withStroke(linewidth=2 * max(plt.rcParams[\"axes.linewidth\"], 0.5), foreground=plt.rcParams[\"axes.facecolor\"])])\n",
+            list(|d| d.0),
+            list(|d| d.1)
+        ));
+    }
+    let Some(g) = &p.gap else { return };
+    if g.arrow {
+        s.push_str(&format!(
+            "ax.annotate(\"\", ({}, {}), xytext=({}, {}), zorder=4,\n\
+             \x20           arrowprops=dict(arrowstyle=\"<->\", mutation_scale=8, shrinkA={shrink}, shrinkB={shrink},\n\
+             \x20                           color=plt.rcParams[\"text.color\"], lw=max(plt.rcParams[\"axes.linewidth\"], 0.5)))\n",
+            pyf(g.to.0),
+            pyf(g.to.1),
+            pyf(g.from.0),
+            pyf(g.from.1),
+            shrink = 0.5 * DOT + 1.5,
+        ));
+    }
+    let off = gap_text(cr, f, g, st);
+    s.push_str(&format!(
+        "ax.annotate({}, ({:.6}, {:.6}), xytext=({off:.2}, 0), textcoords=\"offset points\", ha=\"{}\", va=\"center\", zorder=5,\n\
+         \x20           fontsize=plt.rcParams[\"legend.fontsize\"],\n\
+         \x20           path_effects=[withStroke(linewidth={}, foreground=plt.rcParams[\"axes.facecolor\"])]{})\n",
+        py(&mathtext(&g.text)),
+        0.5 * (g.from.0 + g.to.0),
+        0.5 * (g.from.1 + g.to.1),
+        if off > 0.0 { "left" } else if off < 0.0 { "right" } else { "center" },
+        pyf(1.5 * HALO),
+        if off == 0.0 { ",\n            bbox=dict(boxstyle=\"square,pad=0.1\", fc=plt.rcParams[\"axes.facecolor\"], ec=\"none\")" } else { "" },
+    ));
+}
+
 /// `script` for a row of panels (`draw_row`): `plt.subplots(1, n,
 /// sharey=True)`, each panel's code under `ax = axs[i]`, all panels' data
 /// in one pair of files.
@@ -2401,7 +2567,12 @@ pub fn script_row(panels: &[Plot], titles: &[String], st: &Style, style_spec: &s
         s.push_str(&format!("\nfig, ax = plt.subplots({fit})\n"));
     } else {
         let fit = if fit.is_empty() { String::new() } else { format!(", {fit}") };
-        s.push_str(&format!("\nfig, axs = plt.subplots(1, {n}, sharey=True{fit})\n"));
+        let widths = if panels.iter().any(|p| share(p) != share(&panels[0])) {
+            format!(", width_ratios=[{}]", panels.iter().map(|p| pyf(share(p))).collect::<Vec<_>>().join(", "))
+        } else {
+            String::new()
+        };
+        s.push_str(&format!("\nfig, axs = plt.subplots(1, {n}, sharey=True{widths}{fit})\n"));
     }
     let (y0, y1) = row.axes.first().map_or((0.0, 1.0), |a| (a.f.y_min, a.f.y_max));
     for (pi, p) in panels.iter().enumerate() {
@@ -2456,19 +2627,22 @@ pub fn script_row(panels: &[Plot], titles: &[String], st: &Style, style_spec: &s
             if l.width != 1.0 {
                 ls.push_str(&format!(", lw={} * plt.rcParams[\"lines.linewidth\"]", pyf(l.width)));
             }
+            // Sideways: the values run along x.
+            let xy = |columns: String| if p.sideways { format!("{neg}data[:, {columns}], {x}") } else { format!("{x}, {neg}data[:, {columns}]") };
             if l.fill {
-                s.push_str(&format!("ax.fill_between({x}, {neg}data[:, {col}], color={color}, alpha={}, lw=0)\n", pyf(fill_alpha(l.ink))));
+                let f = if p.sideways { "fill_betweenx" } else { "fill_between" };
+                s.push_str(&format!("ax.{f}({x}, {neg}data[:, {col}], color={color}, alpha={}, lw=0)\n", pyf(fill_alpha(l.ink))));
             }
             let label = l.label.as_deref().map_or(String::new(), |t| format!(", label={}", py(&mathtext(&mpl::escape_label(t)))));
-            s.push_str(&format!("ax.plot({x}, {neg}data[:, {col}], color={color}{ls}{label})\n"));
+            s.push_str(&format!("ax.plot({}, color={color}{ls}{label})\n", xy(col.to_string())));
             let mut j = i + 1;
             while j < idx.len() && idx[j] == idx[j - 1] + 1 && same(g, idx[j]) {
                 j += 1;
             }
             match j - (i + 1) {
                 0 => {}
-                1 => s.push_str(&format!("ax.plot({x}, {neg}data[:, {}], color={color}{ls})\n", col + 1)),
-                k => s.push_str(&format!("ax.plot({x}, {neg}data[:, {}:{}], color={color}{ls})\n", col + 1, col + 1 + k)),
+                1 => s.push_str(&format!("ax.plot({}, color={color}{ls})\n", xy((col + 1).to_string()))),
+                k => s.push_str(&format!("ax.plot({}, color={color}{ls})\n", xy(format!("{}:{}", col + 1, col + 1 + k)))),
             }
             i = j;
         }
@@ -2514,6 +2688,9 @@ pub fn script_row(panels: &[Plot], titles: &[String], st: &Style, style_spec: &s
                 pyf(t.y)
             ));
         }
+        if let (Some(cr), Some(a)) = (measured.as_ref(), row.axes.get(pi)) {
+            script_gap(&mut s, cr, &a.f, p, st);
+        }
         if p.heatmap.as_ref().is_some_and(|h| h.smooth) && st.grid {
             s.push_str("ax.grid(False)\n");
         }
@@ -2535,7 +2712,17 @@ pub fn script_row(panels: &[Plot], titles: &[String], st: &Style, style_spec: &s
             ));
         }
         if !p.xlabel.is_empty() {
-            s.push_str(&format!("ax.set_xlabel({})\n", py(&mathtext(&p.xlabel))));
+            let mut fitted = String::new();
+            if let Some(a) = row.axes.get(pi) {
+                let at = (a.xlabel.1 - a.f.left) / (a.f.right - a.f.left).max(1.0);
+                if a.xlabel.0 < st.label_size - 1e-6 {
+                    fitted.push_str(&format!(", fontsize={:.3}", a.xlabel.0));
+                }
+                if (at - 0.5).abs() > 0.005 {
+                    fitted.push_str(&format!(", x={at:.4}"));
+                }
+            }
+            s.push_str(&format!("ax.set_xlabel({}{fitted})\n", py(&mathtext(&p.xlabel))));
         }
         if p.aspect_equal {
             s.push_str("ax.set_aspect(\"equal\")\n");
@@ -2795,6 +2982,26 @@ mod tests {
         let p = Plot { ribbons: vec![Ribbon { width: vec![1.0, 5.0], ..band(1.0) }], ..p };
         let widths: Vec<f64> = ribbon_pieces(&p, &Style::default(), &f).iter().map(|p| p.2).collect();
         assert_eq!(widths, [4.5, 3.5, 2.5, 1.5]);
+    }
+
+    #[test]
+    fn panels_take_their_share_and_sideways_lines_run_up() {
+        let line = Line { fill: true, ..Line::plain(Rc::new(vec![-1.0, 0.0, 1.0]), vec![0.0, 4.0, 0.0], Ink::Cycle(0)) };
+        let base = || Plot { xlim: (0.0, 5.0), ylim: Some((-1.0, 1.0)), ..Default::default() };
+        let row = [base(), Plot { share: 0.5, sideways: true, lines: vec![line], xlabel: "A label much too long for so narrow a panel as this".into(), ..base() }];
+        let st = Style::default();
+        let (w, h) = st.size_pt();
+        let l = layout(&context(), &row, &[], &st);
+        let width = |k: usize| l.axes[k].f.right - l.axes[k].f.left;
+        assert!((width(1) / width(0) - 0.5).abs() < 1e-9);
+        assert!(l.axes[1].xlabel.0 < st.label_size && l.axes[1].f.right < w);
+        // The curve reaches to the right at the middle of the height.
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).unwrap();
+        let f = draw_row(&cairo::Context::new(&surface).unwrap(), &row, &[], &st, None)[1];
+        let stride = surface.stride() as usize;
+        let d = surface.data().unwrap();
+        let white = |x: f64, y: f64| d[f.y(y) as usize * stride + 4 * f.x(x) as usize + 2] == 255;
+        assert!(!white(3.0, 0.0) && white(3.0, 0.9) && white(4.8, 0.0));
     }
 
     #[test]

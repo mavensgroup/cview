@@ -117,6 +117,16 @@ pub fn parse(path: &str) -> io::Result<Dos> {
              total to the DOSCAR divided by NSW (the projected DOS is not divided)"
         ));
     }
+    // The DOS of a band run: line mode in the KPOINTS beside it.
+    let kpoints = p.parent().and_then(|d| std::fs::read_to_string(d.join("KPOINTS")).ok()).unwrap_or_default();
+    if kpoints.lines().nth(2).is_some_and(|l| l.trim_start().to_lowercase().starts_with('l')) {
+        dos.on_path = true;
+        dos.notes.push(
+            "the KPOINTS beside it is a band path (line mode): this DOS sums the path's k-points and is not the \
+             crystal's DOS (shown as written)"
+                .into(),
+        );
+    }
     if species.is_none() && !dos.components.is_empty() {
         crate::utils::console::log_warn(&format!(
             "{}: no CONTCAR/POSCAR with {} atoms beside it; projected DOS summed over all atoms",
@@ -350,6 +360,8 @@ pub(crate) fn assemble(raw: Raw, species: Option<&[(String, usize)]>, noncolline
         system,
         energy,
         fermi_note: format!("{ef} eV"),
+        efermi: Some(ef),
+        on_path: false,
         spins,
         per: "cell",
         file_total: Some(file_total),

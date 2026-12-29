@@ -62,8 +62,33 @@ A VASP 6 run with a `KPOINTS_OPT` file computes the bands along that path togeth
   - It looks at the `*vasprun*.xml` files in the band run's folder, the folder above, and that folder's other subfolders, or at the `EIGENVAL` of a folder without one.
   - A run counts only if it is self-consistent, has the same atoms, spins and cell, and has the same band energies (to 0.02 eV) at a k-point both runs share.
   - The line under the plot and the System Log name the run used. **SCF E_F** and **File E_F** switch between the two values.
+  - If a run of the same crystal has other band energies, the System Log says by how much. The usual reason is a self-consistent VASP run without `LMAXMIX = 4` (d electrons) or `6` (f): its `CHGCAR` then lacks part of what the band run needs, and the bands themselves are slightly wrong.
   - If no such run is found, the file's own E<sub>F</sub> is used and the System Log says so. Type the right value in **E_F**.
 - **Energy window.** Set it with **E − E_F from … to …** (eV).
+
+## Band gap
+
+The line under the plot and the **Structure Info** tab give the band gap: its size, direct or indirect, the k-points of the valence band's top and the conduction band's bottom, and the smallest direct gap. With two spins, each channel's gap is given when they differ; a crystal with a gap in one channel only is reported as a half-metal.
+
+- **Which bands are filled** follows from the number of electrons in the file, not from E<sub>F</sub>, which a run may place anywhere in the gap. Files without that number (`PROCAR` alone, `bands.x` output without its XML) are split at E<sub>F</sub>.
+- **A path is not the whole zone.** When the self-consistent run is known, CView compares the gap with the one on that run's k-mesh, and says so if the mesh has a smaller one: an edge then lies off the path.
+- **Effective masses** at the edges, along the path each way, are in Structure Info. They are least-squares parabolas through the first 30 meV of the band (three k-points at least), so they need a fine path. A valence band's mass is given as a hole's, positive.
+- **Mark band gap** puts dots at the two edges and writes the size between them.
+- **VBM** measures energies from the valence band's top instead of E<sub>F</sub>; the axis label says which.
+
+## Density of states beside the bands
+
+**Density of states** adds a panel with the DOS on the same energy axis. A colour means the same in both panels:
+
+| Shown in the bands | DOS panel |
+| :--- | :--- |
+| Fat bands | The total, and each chosen atom type (or chosen atoms) and orbital in its ribbon's colour |
+| Plain bands, no spin | The total and each atom type; the bands take the text colour |
+| Plain bands, two spins | Each spin's total in its bands' colour; spin up to the right, spin down to the left |
+
+The DOS is per cell, as the ribbons' weights are summed over all atoms of a type. **DOS max** sets its upper limit, for when a sharp peak flattens the rest.
+
+A band run's own DOS is no use, because it sums the path's k-points. CView takes the DOS of the self-consistent run, or of a run in a folder with "dos" in its name beside or below it, and only if it has the same atoms and E<sub>F</sub>. The System Log names the file. **Choose DOS…** takes any other DOS file CView reads; the log warns if it does not fit the bands. Both runs are drawn at the energies in their files, so they line up when they have the same potential.
 
 ## Fat bands
 

@@ -1,3 +1,4 @@
+pub mod band_gap;
 pub mod bravais;
 pub mod charge_density;
 pub mod interstitial;

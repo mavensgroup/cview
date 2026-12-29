@@ -6,7 +6,9 @@
 // projections, so plain bands show at once; Load Fat Bands then streams the
 // projections on a worker (seconds for a few hundred MB) and offers one
 // switch per atom type and orbital, and for a non-collinear run the spin of
-// the states. Atoms chosen by number are read as one more entry. The canvas shows the figure at the
+// the states. The DOS switch puts the density of states of the same crystal
+// beside the bands (`io::bands_dos` finds it, or the user picks a file).
+// Atoms chosen by number are read as one more entry. The canvas shows the figure at the
 // style's size, scaled to fit, as Save Figure writes it.
 //
 // From the menu it reads the current tab's vasprun.xml, else the band file
@@ -14,10 +16,12 @@
 
 use crate::io::vasprun_bands::Fat;
 use crate::model::bands::Bands;
+use crate::model::dos::Dos;
 use crate::model::orbital;
+use crate::physics::analysis::band_gap::{self, BandGap};
 use crate::rendering::band_plot::{self, BandView, SpinShow};
 use crate::rendering::mpl_style::Style;
-use crate::rendering::plot;
+use crate::rendering::plot::{self, Plot};
 use crate::state::AppState;
 use crate::ui::dos_window::{canvas_message, load_style, markup_check, selected_atoms, show_failure, style_items, switch_box};
 use crate::utils::console;
@@ -34,6 +38,10 @@ struct Page {
     bands: Option<Rc<Bands>>,
     path: Option<PathBuf>,
     view: Option<BandView>,
+    gap: BandGap,
+    /// The density of states beside the bands, and its file.
+    dos: Option<(PathBuf, Rc<Dos>)>,
+    dos_job: Option<crate::utils::task::JobHandle>,
     job: Option<crate::utils::task::JobHandle>,
     /// What the worker is doing, for the empty canvas and the status.
     busy: Option<&'static str>,
@@ -41,6 +49,18 @@ struct Page {
     failed: Option<String>,
     style: Style,
     style_spec: String,
+}
+
+impl Page {
+    /// The figure as shown: the panels and their titles.
+    fn figure(&self) -> Option<(Vec<Plot>, Vec<String>)> {
+        let (b, v) = (self.bands.as_ref()?, self.view.as_ref()?);
+        let source = self.path.as_ref().map(|s| s.display().to_string()).unwrap_or_default();
+        Some(match &self.dos {
+            Some((file, d)) => band_plot::figure_with_dos(b, v, &source, d, &file.display().to_string()),
+            None => band_plot::figure(b, v, &source),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -52,6 +72,11 @@ struct Widgets {
     efermi: SpinButton,
     efermi_reset: Button,
     efermi_scf: Button,
+    efermi_vbm: Button,
+    dos: CheckButton,
+    dos_file: Button,
+    dos_max: SpinButton,
+    mark_gap: CheckButton,
     e_min: SpinButton,
     e_max: SpinButton,
     width: SpinButton,
@@ -126,6 +151,18 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     efermi_reset.set_tooltip_text(Some("Measure energies from the E_F written in the file"));
     let efermi_scf = Button::with_label("SCF E_F");
     efermi_scf.set_visible(false);
+    let efermi_vbm = Button::with_label("VBM");
+    efermi_vbm.set_visible(false);
+    efermi_vbm.set_tooltip_text(Some("Measure energies from the top of the valence band"));
+    let dos = CheckButton::with_label("Density of states");
+    dos.set_tooltip_text(Some(
+        "Beside the bands, on the same energy axis: the DOS of the self-consistent run, or of a run in a folder named after it. \
+         Atom types and orbitals have the same colour in both.",
+    ));
+    let dos_file = Button::with_label("Choose DOS\u{2026}");
+    dos_file.set_tooltip_text(Some("Take the density of states from another file (DOSCAR, vasprun.xml, QE .dos / .pdos_tot)"));
+    let mark_gap = CheckButton::with_label("Mark band gap");
+    mark_gap.set_tooltip_text(Some("Dots at the band edges, and the size of the gap"));
     let (specs, labels) = style_items(&spec);
     let style_dd = DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
     style_dd.set_selected(0);
@@ -177,8 +214,10 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         s.set_value(val);
         s
     };
-    let width = num(0.5, 30.0, 0.5, band_plot::RIBBON, 1);
+    let width = num(0.5, 30.0, 0.5, band_plot::RIBBON[0], 1);
     width.set_tooltip_text(Some("Width (pt) of a band's ribbon where its weight is 1"));
+    let dos_max = num(0.0, 100_000.0, 1.0, 0.0, 1);
+    dos_max.set_tooltip_text(Some("Upper limit of the DOS axis, states/eV per cell; 0: the highest curve in the window"));
     let e_min = num(-100.0, 100.0, 0.5, -3.0, 1);
     let e_max = num(-100.0, 100.0, 0.5, 3.0, 1);
     row2.append(&spin);
@@ -186,6 +225,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     row2.append(&efermi);
     row2.append(&efermi_scf);
     row2.append(&efermi_reset);
+    row2.append(&efermi_vbm);
     let spacer = Label::new(None);
     spacer.set_hexpand(true);
     row2.append(&spacer);
@@ -205,6 +245,16 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     row3.append(&spacer);
     row3.append(&Label::new(Some("Ribbon width")));
     row3.append(&width);
+    // The DOS beside the bands, and the gap.
+    let row_dos = GtkBox::new(Orientation::Horizontal, 8);
+    row_dos.append(&dos);
+    row_dos.append(&dos_file);
+    row_dos.append(&Label::new(Some("DOS max")));
+    row_dos.append(&dos_max);
+    let spacer = Label::new(None);
+    spacer.set_hexpand(true);
+    row_dos.append(&spacer);
+    row_dos.append(&mark_gap);
     // Row 4, once loaded: a switch per orbital.
     fat_row.append(&fat_scroll);
     fat_row.set_visible(false);
@@ -218,6 +268,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     summary.set_wrap(true);
     root.append(&row1);
     root.append(&row2);
+    root.append(&row_dos);
     root.append(&row3);
     root.append(&fat_row);
     root.append(&area);
@@ -227,7 +278,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
     orbital.set_visible(false);
     window.set_child(Some(&root));
 
-    let page = Rc::new(RefCell::new(Page { bands: None, path: None, view: None, job: None, busy: None, failed: None, style, style_spec: spec.clone() }));
+    let page = Rc::new(RefCell::new(Page { bands: None, path: None, view: None, gap: BandGap::default(), dos: None, dos_job: None, job: None, busy: None, failed: None, style, style_spec: spec.clone() }));
     let ui = Widgets {
         window: window.downgrade(),
         area: area.downgrade(),
@@ -236,6 +287,11 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         efermi,
         efermi_reset,
         efermi_scf,
+        efermi_vbm,
+        dos,
+        dos_file,
+        dos_max,
+        mark_gap,
         e_min,
         e_max,
         width,
@@ -261,8 +317,8 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
         area.set_draw_func(move |_, cr, w, h| {
             let p = page.borrow();
             let (w, h) = (w as f64, h as f64);
-            match (&p.bands, &p.view) {
-                (Some(b), Some(v)) => {
+            match p.figure() {
+                Some((panels, titles)) => {
                     cr.set_source_rgb(0.82, 0.82, 0.82);
                     cr.paint().ok();
                     let (fw, fh) = p.style.size_pt();
@@ -271,11 +327,10 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
                     cr.save().ok();
                     cr.translate((w - k * fw) / 2.0, (h - k * fh) / 2.0);
                     cr.scale(k, k);
-                    let (panels, titles) = band_plot::figure(b, v, "");
                     plot::draw_row(cr, &panels, &titles, &p.style, None);
                     cr.restore().ok();
                 }
-                _ => {
+                None => {
                     let msg = p.busy.or(p.failed.as_deref()).unwrap_or("Open a band-structure file (VASP vasprun.xml / EIGENVAL / PROCAR, QE XML / bands.x)");
                     canvas_message(cr, w, h, msg);
                 }
@@ -337,7 +392,7 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
             }
         });
     }
-    for s in [&ui.efermi, &ui.e_min, &ui.e_max, &ui.width] {
+    for s in [&ui.efermi, &ui.e_min, &ui.e_max, &ui.width, &ui.dos_max] {
         let f = changed.clone();
         s.connect_value_changed(move |_| f());
     }
@@ -357,6 +412,41 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
             if let Some(ef) = ef {
                 ui.efermi.set_value(ef);
             }
+        });
+    }
+    {
+        let (page, ui) = (page.clone(), ui.clone());
+        ui.efermi_vbm.clone().connect_clicked(move |_| {
+            let top = page.borrow().gap.whole.map(|g| g.vbm.energy);
+            if let Some(top) = top {
+                ui.efermi.set_value(top);
+            }
+        });
+    }
+    {
+        let f = changed.clone();
+        ui.mark_gap.connect_toggled(move |_| f());
+    }
+    {
+        let (page, ui) = (page.clone(), ui.clone());
+        ui.dos.clone().connect_toggled(move |c| {
+            if !c.is_active() {
+                let mut p = page.borrow_mut();
+                (p.dos, p.dos_job) = (None, None);
+                drop(p);
+                redraw(&ui);
+            } else if page.borrow().dos.is_none() {
+                load_dos(&page, &ui, None);
+            }
+        });
+    }
+    {
+        let (page, ui, win) = (page.clone(), ui.clone(), window.downgrade());
+        ui.dos_file.clone().connect_clicked(move |_| {
+            let Some(win) = win.upgrade() else { return };
+            let start = page.borrow().path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+            let (page, ui) = (page.clone(), ui.clone());
+            crate::ui::dos_window::choose_file(&win, start, move |p| load_dos(&page, &ui, Some(p)));
         });
     }
     {
@@ -413,12 +503,13 @@ pub fn show(parent: &ApplicationWindow, state: Rc<RefCell<AppState>>, path: Opti
 /// shows the first two choices, saves the whole window and quits.
 /// `CVIEW_BANDS_VIEW="atoms=3;single;ribbons=3;on=4,9;window=-1,2"` sets the
 /// Atoms field before loading, then the menus (entries from 0), the
-/// switches to turn on and the energy window.
+/// switches to turn on and the energy window; "dos", "gap" and "vbm" put
+/// the DOS beside the bands, mark the gap and measure from the valence band.
 fn snapshot_when_drawn(page: &Rc<RefCell<Page>>, ui: &Widgets, window: &Window, out: PathBuf, fat: bool) {
     let (page, ui, win) = (page.clone(), ui.clone(), window.downgrade());
     let view = std::env::var("CVIEW_BANDS_VIEW").unwrap_or_default();
     let option = move |key: &str| view.split(';').find_map(|p| Some(p.strip_prefix(key)?.trim_start_matches('=').to_string()));
-    let mut asked_fat = false;
+    let (mut asked_fat, mut asked_dos) = (false, false);
     let mut settled = 0;
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
         let (loaded, has_w, busy) = {
@@ -454,6 +545,18 @@ fn snapshot_when_drawn(page: &Rc<RefCell<Page>>, ui: &Widgets, window: &Window, 
             }
         }
         if settled == 0 {
+            if option("dos").is_some() && !asked_dos {
+                asked_dos = true;
+                ui.dos.set_active(true);
+                return gtk4::glib::ControlFlow::Continue;
+            }
+            if page.borrow().dos_job.is_some() {
+                return gtk4::glib::ControlFlow::Continue;
+            }
+            ui.mark_gap.set_active(option("gap").is_some());
+            if option("vbm").is_some() {
+                ui.efermi_vbm.emit_clicked();
+            }
             if let Some((a, b)) = option("window").and_then(|w| w.split_once(',').map(|(a, b)| (a.to_string(), b.to_string()))) {
                 ui.e_min.set_value(a.parse().unwrap_or(-3.0));
                 ui.e_max.set_value(b.parse().unwrap_or(3.0));
@@ -490,6 +593,9 @@ fn set_enabled(ui: &Widgets, on: bool) {
         ui.e_min.upcast_ref(),
         ui.e_max.upcast_ref(),
         ui.width.upcast_ref(),
+        ui.dos.upcast_ref(),
+        ui.dos_file.upcast_ref(),
+        ui.dos_max.upcast_ref(),
         ui.fat_btn.upcast_ref(),
         ui.atoms.upcast_ref(),
         ui.from_selection.upcast_ref(),
@@ -502,6 +608,7 @@ fn set_enabled(ui: &Widgets, on: bool) {
 }
 
 fn apply_controls(page: &Rc<RefCell<Page>>, ui: &Widgets) {
+    let top = page.borrow().gap.whole.map(|g| g.vbm.energy);
     if let Some(v) = page.borrow_mut().view.as_mut() {
         v.spin = match ui.spin.selected() {
             1 => SpinShow::Overlaid,
@@ -510,6 +617,12 @@ fn apply_controls(page: &Rc<RefCell<Page>>, ui: &Widgets) {
             _ => SpinShow::SideBySide,
         };
         v.efermi = ui.efermi.value();
+        v.from_vbm = top.is_some_and(|t| (t - v.efermi).abs() < 6e-5);
+        if let (true, Some(t)) = (v.from_vbm, top) {
+            v.efermi = t;
+        }
+        v.mark_gap = ui.mark_gap.is_active();
+        v.dos_max = Some(ui.dos_max.value()).filter(|m| *m > 0.0);
         v.e_min = ui.e_min.value();
         v.e_max = ui.e_max.value();
         v.ribbon = ui.width.value();
@@ -670,6 +783,56 @@ fn load(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, want: Option<Fat>
     }
 }
 
+/// Put a density of states beside the bands: `file`, or the one that belongs
+/// to the band run.
+fn load_dos(page: &Rc<RefCell<Page>>, ui: &Widgets, file: Option<PathBuf>) {
+    let (Some(b), Some(path)) = (page.borrow().bands.clone(), page.borrow().path.clone()) else { return };
+    // The worker needs no weights, which can be large.
+    let run = Bands { weights: None, ..(*b).clone() };
+    let chosen = file.clone();
+    let (page2, ui2) = (page.clone(), ui.clone());
+    let job = crate::utils::task::spawn(
+        move |cancel| {
+            let stop = || cancel.is_cancelled();
+            let found = match &file {
+                Some(f) => crate::io::load_dos_cancellable(&f.to_string_lossy(), &stop).map(|d| d.map(|d| (f.clone(), d))),
+                None => Ok(crate::io::bands_dos::find(&path, &run, &stop)),
+            };
+            (!stop()).then_some(found)
+        },
+        move |found| {
+            page2.borrow_mut().dos_job = None;
+            match found {
+                Ok(Some((file, d))) => {
+                    for n in band_plot::dos_mismatch(&b, &d) {
+                        console::log_warn(&format!("{}: {n}", file.display()));
+                    }
+                    console::log_info(&format!("Density of states beside the bands: {}", file.display()));
+                    ui2.dos.set_tooltip_text(Some(&format!("The density of states of {}", file.display())));
+                    page2.borrow_mut().dos = Some((file, Rc::new(d)));
+                    ui2.dos.set_active(true);
+                }
+                Ok(None) => {
+                    ui2.dos.set_active(false);
+                    console::log_warn(
+                        "Band Structure: found no density of states of this crystal from a k-mesh (looked in the self-consistent run's \
+                         folder and in folders named DOS). Use Choose DOS\u{2026}",
+                    );
+                }
+                Err(e) => {
+                    let name = chosen.map(|p| p.display().to_string()).unwrap_or_default();
+                    console::log_error(&format!("Could not read the density of states {name}: {e}"));
+                    if page2.borrow().dos.is_none() {
+                        ui2.dos.set_active(false);
+                    }
+                }
+            }
+            redraw(&ui2);
+        },
+    );
+    page.borrow_mut().dos_job = Some(job);
+}
+
 fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, fat: bool) {
     for n in &b.notes {
         console::log_warn(&format!("{}: {n}", path.display()));
@@ -690,7 +853,11 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
     let spin_parts = b.weights.as_ref().is_some_and(|w| w.channels == 4);
     let single = b.weights.as_ref().is_some_and(|w| orbital::is_lm(w.ls.len()));
     let ef = view.efermi;
-    let summary = summary(&b, &path);
+    let gap = band_gap::analyze(&b);
+    let (facts, summary) = (summary(&b, &path), format!("{}\n{}", band_gap::describe(&b, &gap), summary(&b, &path)));
+    let report = format!("{facts}\n{}", band_gap::report(&b, &gap));
+    let insulator = gap.whole.is_some();
+    let ribbon = view.ribbon;
     let has_weights = b.weights.is_some();
     let two_spins = b.spins == 2;
     let scf = b.scf_efermi.as_ref().map(|s| s.1.clone());
@@ -699,6 +866,10 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
         p.bands = Some(Rc::new(b));
         p.view = Some(view);
         p.path = Some(path.clone());
+        p.gap = gap;
+        if !same_file {
+            (p.dos, p.dos_job) = (None, None);
+        }
     }
     ui.file_label.set_text(&path.display().to_string());
     if let Some(w) = ui.window.upgrade() {
@@ -708,7 +879,7 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
     ui.summary.remove_css_class("error");
     ui.summary.set_text(&summary);
     if !fat || !same_file {
-        console::info(&summary);
+        console::info(&report);
     }
     set_enabled(ui, true);
     ui.spin.set_sensitive(two_spins);
@@ -725,8 +896,14 @@ fn show_bands(page: &Rc<RefCell<Page>>, ui: &Widgets, path: PathBuf, b: Bands, f
     if let Some(file) = &scf {
         ui.efermi_scf.set_tooltip_text(Some(&format!("Measure energies from the E_F of the self-consistent run {}", file.display())));
     }
+    ui.efermi_vbm.set_visible(insulator);
+    ui.mark_gap.set_sensitive(insulator || page.borrow().gap.spins.iter().any(Option::is_some));
+    ui.width.set_value(ribbon);
     ui.efermi.set_value(ef);
     apply_controls(page, ui);
+    if !same_file && ui.dos.is_active() {
+        load_dos(page, ui, None);
+    }
     rebuild_fat(page, ui);
     redraw(ui);
 }
@@ -789,11 +966,11 @@ fn save_dialog(page: &Rc<RefCell<Page>>, ui: &Widgets, what: Output) {
         let result = match what {
             Output::Data => std::fs::write(&path, band_plot::csv(b, v, &src)).map_err(|e| e.to_string()),
             Output::Figure => {
-                let (panels, titles) = band_plot::figure(b, v, &src);
+                let (panels, titles) = p.figure().unwrap_or_default();
                 plot::save_row(&path, &panels, &titles, &p.style)
             }
             Output::Script => {
-                let (panels, titles) = band_plot::figure(b, v, &src);
+                let (panels, titles) = p.figure().unwrap_or_default();
                 plot::script_row(&panels, &titles, &p.style, &p.style_spec).write(&path).map(|_| ()).map_err(|e| e.to_string())
             }
         };

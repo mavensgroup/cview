@@ -14,9 +14,11 @@
 // another repaints nothing). For a non-collinear run the ribbons can
 // instead show the spin of each state along x, y or z as their colour.
 
-use crate::model::bands::Bands;
+use crate::model::bands::{BandComponent, Bands};
+use crate::model::dos::Dos;
 use crate::model::orbital::{column_name, l_name, Orbital};
-use crate::rendering::plot::{Ink, Line, Norm, Plot, PointValues, RefLine, Ribbon, RIBBON_MIN};
+use crate::physics::analysis::band_gap;
+use crate::rendering::plot::{GapMark, Ink, Line, Norm, Plot, PointValues, RefLine, Ribbon, RIBBON_MIN};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,10 +55,16 @@ pub struct BandView {
     pub spin_axis: Option<usize>,
     /// Width (pt) of the ribbon of a weight of 1.
     pub ribbon: f64,
+    /// Mark the band edges and write the gap's size.
+    pub mark_gap: bool,
+    /// Upper limit of the DOS panel; None: the highest curve in the window.
+    pub dos_max: Option<f64>,
+    /// `efermi` holds the valence band's top instead of E_F (for the label).
+    pub from_vbm: bool,
 }
 
-/// Default `BandView::ribbon`, pt.
-pub const RIBBON: f64 = 8.0;
+/// Default `BandView::ribbon`, pt: of one panel, and of two.
+pub const RIBBON: [f64; 2] = [8.0, 5.0];
 /// Width of ribbons coloured by spin, of `BandView::ribbon`: all alike, so a
 /// full weight's would run together.
 const SPIN: f64 = 0.5;
@@ -66,7 +74,7 @@ const THIN: f64 = 0.4;
 impl BandView {
     pub fn for_bands(b: &Bands) -> BandView {
         let spin = if b.spins == 2 { SpinShow::SideBySide } else { SpinShow::Up };
-        BandView { spin, efermi: b.reference(), e_min: -3.0, e_max: 3.0, fat: Vec::new(), single_orbitals: false, spin_axis: None, ribbon: RIBBON }
+        BandView { spin, efermi: b.reference(), e_min: -3.0, e_max: 3.0, fat: Vec::new(), single_orbitals: false, spin_axis: None, ribbon: RIBBON[usize::from(b.spins == 2)], mark_gap: false, dos_max: None, from_vbm: false }
     }
 
     pub fn chosen(&self, comp: usize, orbital: Orbital) -> Option<&FatSeries> {
@@ -102,11 +110,14 @@ pub fn fat_choices(b: &Bands, single_orbitals: bool) -> Vec<(usize, Orbital, Str
 /// The spin of a state along `axis`, summed over all atoms and orbitals.
 fn spin_of(b: &Bands, axis: usize, at: (usize, usize, usize)) -> f64 {
     let Some(w) = &b.weights else { return f64::NAN };
-    let types = b.components.iter().enumerate().filter(|(_, c)| !c.picked);
+    let types = b.components.iter().enumerate().filter(|(_, c)| c.picked.is_empty());
     types.map(|(c, _)| (0..w.ls.len()).map(|m| w.get(c, Orbital::M(m), 1 + axis, at)).sum::<f64>()).sum()
 }
 
 pub const Y_LABEL: &str = crate::rendering::dos_plot::X_LABEL;
+
+/// Energies measured from the valence band's top.
+const Y_LABEL_VBM: &str = "<i>E</i> \u{2212} <i>E</i><sub>VBM</sub> (eV)";
 
 /// The panels: the spins each one shows.
 fn panels(b: &Bands, v: &BandView) -> Vec<Vec<usize>> {
@@ -128,6 +139,165 @@ pub fn figure(b: &Bands, v: &BandView, source: &str) -> (Vec<Plot>, Vec<String>)
     }
     let plots = sets.iter().enumerate().map(|(i, spins)| panel(b, v, spins, i == 0, source)).collect();
     (plots, vec!["Spin up".into(), "Spin down".into()])
+}
+
+/// Width of the DOS panel, of a band panel's: beside one, and beside two.
+const DOS_SHARE: [f64; 2] = [0.45, 0.75];
+
+/// A component's DOS (of the whole cell) in an orbital: what its ribbon's
+/// width is of the bands. None when the DOS file does not resolve it.
+fn dos_part(d: &Dos, b: &Bands, c: &BandComponent, orbital: Orbital, spin: usize) -> Option<Vec<f64>> {
+    let scaled = |v: Vec<f64>, n: f64| v.into_iter().map(|x| x * n).collect::<Vec<f64>>();
+    // Single orbitals only when both files list the same ones.
+    let sites = d.sites.as_ref().filter(|s| match orbital {
+        Orbital::L(_) => true,
+        Orbital::M(_) => b.weights.as_ref().is_some_and(|w| w.ls == s.ls),
+    });
+    if !c.picked.is_empty() {
+        let s = sites.filter(|s| c.picked.iter().all(|a| *a < s.elements.len()))?;
+        return Some(scaled(s.average(&c.picked, Some(orbital), spin), c.picked.len() as f64));
+    }
+    let (i, dc) = d.components.iter().enumerate().find(|(_, x)| x.label == c.label && x.sites == c.atoms)?;
+    match orbital {
+        Orbital::L(l) => {
+            let at = dc.orbitals.iter().position(|n| *n == l_name(l))?;
+            Some(scaled(dc.pdos.get(at)?.get(spin)?.clone(), dc.multiplicity()))
+        }
+        Orbital::M(_) => Some(scaled(sites?.average(&sites?.atoms_of(i), Some(orbital), spin), dc.multiplicity())),
+    }
+}
+
+/// `figure` with the density of states `d` in a panel beside the bands, on
+/// the same energy axis. A colour means the same on both sides: the orbitals
+/// chosen as fat bands; else the spins, or without spin the atom types (the
+/// bands then take the text colour).
+pub fn figure_with_dos(b: &Bands, v: &BandView, source: &str, d: &Dos, dos_source: &str) -> (Vec<Plot>, Vec<String>) {
+    let (mut plots, mut titles) = figure(b, v, source);
+    // On the bands' energy scale; without an absolute one, E_F on E_F.
+    let shift = d.efermi.map_or(0.0, |ef| ef - v.efermi);
+    let energy = Rc::new(d.energy.iter().map(|e| e + shift).collect::<Vec<f64>>());
+    // The spin channels of the DOS to show, and whether they face each other.
+    let shown: Vec<usize> = match (d.spins, b.spins, v.spin) {
+        (2, 2, SpinShow::Up) => vec![0],
+        (2, 2, SpinShow::Down) => vec![1],
+        (2, 2, _) => vec![0, 1],
+        _ => vec![0],
+    };
+    let split = shown.len() == 2;
+    let summed = d.spins == 2 && b.spins == 1;
+    let channel = |f: &dyn Fn(usize) -> Option<Vec<f64>>, s: usize| -> Option<Vec<f64>> {
+        if summed {
+            let (x, y) = (f(0)?, f(1)?);
+            return Some(x.iter().zip(&y).map(|(x, y)| x + y).collect());
+        }
+        f(s)
+    };
+    let axis = v.spin_axis.filter(|_| b.weights.as_ref().is_some_and(|w| w.channels == 4));
+    let fat = axis.is_none() && !v.fat.is_empty() && b.weights.is_some();
+    let by_type = axis.is_none() && !fat && b.spins == 1 && !d.components.is_empty();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut missing = Vec::new();
+    let mut add = |ink: Ink, name: &str, label: Option<String>, width: f64, f: &dyn Fn(usize) -> Option<Vec<f64>>| {
+        for (i, &s) in shown.iter().enumerate() {
+            let Some(y) = channel(f, s) else {
+                missing.push(name.to_string());
+                return;
+            };
+            let mirrored = split && s == 1;
+            let y = if mirrored { y.iter().map(|x| -x).collect() } else { y };
+            let arrow = if split { [" \u{2191}", " \u{2193}"][s] } else { "" };
+            let label = label.clone().filter(|_| i == 0);
+            lines.push(Line { fill: true, width, mirrored, label, readout: Some(format!("DOS {name}{arrow}")), ..Line::plain(energy.clone(), y, ink) });
+        }
+    };
+    if fat || by_type || axis.is_some() || b.spins == 1 {
+        add(Ink::Text, "total", Some("Total DOS".into()), 0.7, &|s| Some(d.total(s)));
+    }
+    if fat {
+        for f in &v.fat {
+            let c = &b.components[f.comp];
+            let name = fat_name(b, f).unwrap_or_default();
+            // Named by its ribbon already.
+            add(Ink::Cycle(f.colour), &name, None, 1.0, &|s| dos_part(d, b, c, f.orbital, s));
+        }
+    } else if by_type {
+        for (i, c) in d.components.iter().enumerate() {
+            let n = c.multiplicity();
+            add(Ink::Cycle(i), &c.display_name(), Some(c.display_name()), 1.0, &|s| Some(c.sum(s).iter().map(|x| x * n).collect()));
+        }
+    }
+    if lines.is_empty() {
+        // Each spin in its bands' colour.
+        for (i, &s) in shown.iter().enumerate() {
+            let y = d.total(s).iter().map(|x| if split && i == 1 { -x } else { *x }).collect();
+            let readout = Some(format!("DOS total {}", ["\u{2191}", "\u{2193}"][s]));
+            lines.push(Line { fill: true, mirrored: split && i == 1, readout, ..Line::plain(energy.clone(), y, Ink::Cycle(s)) });
+        }
+    }
+    let inside = |l: &Line| l.x.iter().zip(&l.y).filter(|(e, _)| (v.e_min..=v.e_max).contains(*e)).fold(0.0f64, |m, (_, y)| m.max(y.abs()));
+    let top = lines.iter().map(inside).fold(0.0, f64::max).max(1e-6) * 1.05;
+    let top = v.dos_max.filter(|m| *m > 0.0).unwrap_or(top);
+    if by_type {
+        plots.iter_mut().flat_map(|p| &mut p.lines).for_each(|l| l.ink = Ink::Text);
+    }
+    let mut provenance = vec![format!("DOS (per cell) from {dos_source} ({}), E_F = {}", d.format, d.fermi_note)];
+    if split {
+        provenance.push("Spin down DOS is drawn to the left; the data file keeps it positive".into());
+    }
+    if !missing.is_empty() {
+        provenance.push(format!("The DOS file does not resolve {}", missing.join(", ")));
+    }
+    if titles.is_empty() && split {
+        titles = vec![String::new(); plots.len()];
+    }
+    if !titles.is_empty() {
+        titles.push(if split { "\u{2193}   \u{2191}".into() } else { String::new() });
+    }
+    plots.push(Plot {
+        xlabel: "DOS (eV<sup>\u{2212}1</sup>)".into(),
+        xlim: (if split { -top } else { 0.0 }, top),
+        ylim: Some((v.e_min, v.e_max)),
+        lines,
+        hlines: vec![RefLine { at: 0.0, dashed: true }],
+        vlines: if split { vec![RefLine { at: 0.0, dashed: false }] } else { Vec::new() },
+        provenance,
+        legend_above: true,
+        share: DOS_SHARE[usize::from(plots.len() > 1)],
+        sideways: true,
+        ..Default::default()
+    });
+    (plots, titles)
+}
+
+/// What of the DOS cannot be trusted beside these bands, for the log.
+pub fn dos_mismatch(b: &Bands, d: &Dos) -> Vec<String> {
+    let mut out = Vec::new();
+    if d.on_path {
+        out.push("this DOS is the band path's own, not the crystal's: take it from a run with a k-mesh".into());
+    }
+    let elements = d.sites.as_ref().map(|s| s.elements.clone()).unwrap_or_default();
+    if !elements.is_empty() && !b.elements.is_empty() && elements != b.elements {
+        out.push(format!("the DOS is of {} atoms, the bands of {}, or of other elements: not the same crystal", elements.len(), b.elements.len()));
+    }
+    let gap = band_gap::analyze(b).whole;
+    match (d.efermi, b.scf_efermi.as_ref().map(|s| s.0).or(b.efermi)) {
+        // Anywhere in the gap is right for an insulator's.
+        (Some(x), Some(_)) if gap.is_some_and(|g| (g.vbm.energy - 0.1..=g.cbm.energy + 0.1).contains(&x)) => {}
+        (Some(x), Some(y)) if (x - y).abs() > 0.1 => out.push(format!(
+            "E_F of the DOS ({x:.3} eV) and of the bands ({y:.3} eV) differ by {:.2} eV: the two runs may not have the same \
+             potential. Both are drawn at the energies in their files",
+            (x - y).abs()
+        )),
+        (None, _) => out.push("the DOS file has no absolute energies: its E_F is put on the bands' zero".into()),
+        _ => {}
+    }
+    out
+}
+
+/// The name of a fat-band series.
+fn fat_name(b: &Bands, f: &FatSeries) -> Option<String> {
+    let of = |single| fat_choices(b, single).into_iter().find(|ch| ch.0 == f.comp && ch.1 == f.orbital);
+    of(false).or_else(|| of(true)).map(|ch| ch.2)
 }
 
 /// A single-panel plot of the view (side by side gives the spin-up panel).
@@ -199,10 +369,7 @@ fn panel(b: &Bands, v: &BandView, spins: &[usize], legend: bool, source: &str) -
     let mut ribbons = Vec::new();
     if let (true, Some(w)) = (fat, b.weights.as_ref()) {
         for f in &v.fat {
-            let name = [false, true]
-                .iter()
-                .find_map(|&single| fat_choices(b, single).into_iter().find(|ch| ch.0 == f.comp && ch.1 == f.orbital));
-            let Some((_, _, name)) = name else { continue };
+            let Some(name) = fat_name(b, f) else { continue };
             let (r, _) = ribbon(&|s, n, k| (w.get(f.comp, f.orbital, 0, (s, n, k)) * v.ribbon, 0.0));
             ribbons.push(Ribbon { ink: Ink::Cycle(f.colour), label: legend.then_some(name), ..r });
         }
@@ -234,9 +401,28 @@ fn panel(b: &Bands, v: &BandView, spins: &[usize], legend: bool, source: &str) -
     if axis.is_some() {
         provenance.push("Ribbon colour: the state's spin along the axis (of SAXIS), summed over VASP's projections on all atoms".into());
     }
+    let (mut dots, mut gap) = (Vec::new(), None);
+    if v.mark_gap {
+        let found = band_gap::analyze(b);
+        // The whole gap; without one, that of a half-metal's one channel.
+        if let Some(g) = found.whole.or_else(|| spins.iter().find_map(|s| *found.spins.get(*s)?)) {
+            let (kv, kc) = band_gap::nearest_edges(b, &g);
+            let edges = [(b.distance[kv], g.vbm.energy - v.efermi), (b.distance[kc], g.cbm.energy - v.efermi)];
+            let here = [g.vbm.spin, g.cbm.spin].map(|s| spins.contains(&s));
+            dots = edges.into_iter().zip(here).filter(|e| e.1).map(|e| e.0).collect();
+            gap = here[0].then(|| GapMark {
+                from: edges[0],
+                to: if here[1] { edges[1] } else { (edges[0].0, edges[1].1) },
+                text: format!("{:.2} eV", g.size()),
+                arrow: here[1],
+            });
+        }
+    }
     Plot {
+        dots,
+        gap,
         xlabel: String::new(),
-        ylabel: Y_LABEL.into(),
+        ylabel: if v.from_vbm { Y_LABEL_VBM } else { Y_LABEL }.into(),
         xlim: (0.0, if last > 0.0 { last } else { 1.0 }),
         ylim: Some((v.e_min, v.e_max)),
         lines,
@@ -302,6 +488,9 @@ mod tests {
             system: "x".into(),
             efermi: Some(1.0),
             scf_efermi: None,
+            scf_ranges: None,
+            electrons: None,
+            noncollinear: false,
             spins: 2,
             kpoints: vec![[0.0; 3], [0.5, 0.0, 0.0], [0.5, 0.5, 0.5], [0.0; 3]],
             distance: vec![0.0, 1.0, 1.0, 2.0],
@@ -312,7 +501,7 @@ mod tests {
                 vec![vec![-9.0; 4], vec![0.7, 1.2, 1.7, 0.7], vec![2.2; 4]],
             ],
             weights: Some(w),
-            components: vec![BandComponent { label: "Ti".into(), atoms: 1, ls: vec![0, 1, 2], columns: vec![0, 1, 2], picked: false }],
+            components: vec![BandComponent { label: "Ti".into(), atoms: 1, ls: vec![0, 1, 2], columns: vec![0, 1, 2], picked: vec![] }],
             elements: vec!["Ti".into()],
             notes: Vec::new(),
         }
@@ -359,9 +548,89 @@ mod tests {
         // one at its end; the first has weight 0.5, the second none.
         let r = &p.ribbons[0];
         assert_eq!(r.width.len(), 2 * 6);
-        assert!((r.width[0] - 0.5 * RIBBON).abs() < 1e-9 && r.x[2].is_nan() && r.width[5].is_nan() && r.width[6] == 0.0);
+        assert!((r.width[0] - 0.5 * v.ribbon).abs() < 1e-9 && r.x[2].is_nan() && r.width[5].is_nan() && r.width[6] == 0.0);
         let text = csv(&b, &v, "t");
         assert!(text.lines().nth(2).unwrap().starts_with("distance (1/A),k1,k2,k3,up band 1"));
+    }
+
+    /// A DOS of the sample's Ti (E_F at 1.2 eV), spin down half of spin up.
+    fn sample_dos(spins: usize) -> Dos {
+        use crate::model::dos::DosComponent;
+        let energy: Vec<f64> = (-5..=5).map(f64::from).collect();
+        let pdos = (0..3).map(|l| (0..spins).map(|s| energy.iter().map(|_| (l + 1) as f64 / (s + 1) as f64).collect()).collect()).collect();
+        Dos {
+            format: "test",
+            system: "x".into(),
+            energy,
+            fermi_note: "1.2 eV".into(),
+            efermi: Some(1.2),
+            on_path: false,
+            spins,
+            per: "cell",
+            file_total: None,
+            integrated: None,
+            counts_reliable: true,
+            rescaled: None,
+            notes: Vec::new(),
+            components: vec![DosComponent { label: "Ti".into(), element: "Ti".into(), concentration: 1.0, sites: 1, orbitals: vec!["s".into(), "p".into(), "d".into()], pdos }],
+            sites: None,
+        }
+    }
+
+    #[test]
+    fn the_dos_beside_the_bands_shares_their_energies_and_colours() {
+        let (b, d) = (sample(), sample_dos(2));
+        let mut v = BandView::for_bands(&b);
+        v.choose(0, Orbital::L(1), true);
+        v.choose(0, Orbital::L(2), true);
+        let (plots, titles) = figure_with_dos(&b, &v, "t", &d, "t.dos");
+        assert_eq!((plots.len(), titles.len()), (3, 3));
+        let p = &plots[2];
+        // Bands are measured from 1.0, the DOS has its E_F at 1.2.
+        assert!((p.lines[0].x[5] - 0.2).abs() < 1e-12 && p.sideways && p.ylim == plots[0].ylim);
+        let d_up = p.lines.iter().find(|l| l.readout.as_deref() == Some("DOS Ti d \u{2191}")).unwrap();
+        let d_down = p.lines.iter().find(|l| l.readout.as_deref() == Some("DOS Ti d \u{2193}")).unwrap();
+        assert_eq!((d_up.ink, d_up.y[0], d_down.y[0]), (Ink::Cycle(1), 3.0, -1.5));
+        assert!(d_up.label.is_none(), "named by its ribbon");
+        assert!((p.xlim.0 + 6.3).abs() < 1e-9 && (p.xlim.1 - 6.3).abs() < 1e-9, "the total, 1 + 2 + 3, and 5 %");
+        // One spin of the bands: that channel, drawn to the right.
+        v.spin = SpinShow::Down;
+        let p = figure_with_dos(&b, &v, "t", &d, "t.dos").0.pop().unwrap();
+        assert!(p.xlim.0 == 0.0 && p.lines.iter().all(|l| l.y[0] > 0.0) && p.lines[0].y[0] == 3.0);
+        // No fat bands: each spin in its bands' colour.
+        v.fat.clear();
+        v.spin = SpinShow::Overlaid;
+        let p = figure_with_dos(&b, &v, "t", &d, "t.dos").0.pop().unwrap();
+        assert_eq!(p.lines.iter().map(|l| l.ink).collect::<Vec<_>>(), [Ink::Cycle(0), Ink::Cycle(1)]);
+        let s = crate::rendering::plot::script_row(&plots, &titles, &crate::rendering::mpl_style::Style::default(), "default").py;
+        assert!(s.contains("width_ratios=[1.0, 1.0, 0.75]") && s.contains("ax.fill_betweenx(") && !s.contains("figsize"), "{s}");
+    }
+
+    #[test]
+    fn a_dos_of_another_run_is_told() {
+        let b = sample();
+        assert!(dos_mismatch(&b, &Dos { efermi: Some(1.05), ..sample_dos(2) }).is_empty());
+        assert_eq!(dos_mismatch(&b, &sample_dos(2)).len(), 1, "0.2 eV off in a metal");
+        assert_eq!(dos_mismatch(&b, &Dos { on_path: true, efermi: None, ..sample_dos(2) }).len(), 2);
+    }
+
+    #[test]
+    fn the_gap_is_marked_where_the_edges_are() {
+        let mut b = sample();
+        b.electrons = Some(4.0);
+        let mut v = BandView::for_bands(&b);
+        v.mark_gap = true;
+        // Spin up 0.5 … 1.5, spin down 0.7 … 1.7, empty from 2.0 (up).
+        let (plots, _) = figure(&b, &v, "t");
+        assert_eq!((plots[0].dots.len(), plots[1].dots.len()), (1, 1), "the edges are of different spins");
+        assert!(plots[0].gap.is_none() && plots[1].gap.as_ref().is_some_and(|g| !g.arrow && g.text == "0.30 eV"));
+        v.spin = SpinShow::Overlaid;
+        let p = plot(&b, &v, "t");
+        assert!(p.dots.len() == 2 && p.gap.as_ref().is_some_and(|g| g.arrow));
+        let py = crate::rendering::plot::script(&p, &crate::rendering::mpl_style::Style::default(), "default").py;
+        assert!(py.contains("arrowstyle=\"<->\"") && py.contains("\"0.30 eV\""), "{py}");
+        v.from_vbm = true;
+        assert!(plot(&b, &v, "t").ylabel.contains("VBM"));
     }
 
     #[test]
@@ -391,7 +660,7 @@ mod tests {
             w.add_row(1, 3, (0, 1, k), &[0.1, 0.2, 0.3]);
         }
         b.weights = Some(w);
-        b.components.push(BandComponent { label: "Ti1".into(), atoms: 1, ls: vec![], columns: vec![], picked: true });
+        b.components.push(BandComponent { label: "Ti1".into(), atoms: 1, ls: vec![], columns: vec![], picked: vec![0] });
         let mut v = BandView::for_bands(&b);
         v.spin_axis = Some(2);
         let p = plot(&b, &v, "t");

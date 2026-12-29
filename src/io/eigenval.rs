@@ -97,7 +97,8 @@ fn beside(path: &Path, n_ions: usize, raw: &mut Raw) {
             let value = |key: &str| t.strip_prefix(key)?.trim_start().strip_prefix('=')?.split_whitespace().next();
             raw.icharg = raw.icharg.or_else(|| value("ICHARG")?.parse().ok());
             spin_axes = spin_axes.or_else(|| value("LNONCOLLINEAR").map(|v| v.trim_start_matches('.').starts_with('T')));
-            if raw.icharg.is_some() && spin_axes.is_some() {
+            raw.nelect = raw.nelect.or_else(|| value("NELECT").and_then(fortran_float));
+            if raw.icharg.is_some() && spin_axes.is_some() && raw.nelect.is_some() {
                 break;
             }
         }
@@ -174,7 +175,8 @@ pub(crate) fn read_eigenval(path: &Path) -> io::Result<Raw> {
             set.push(e);
         }
     }
-    let mut raw = Raw { format: "VASP EIGENVAL", system: h[4].trim().to_string(), main: set, ..Default::default() };
+    let nelect = Some(sizes[0] as f64);
+    let mut raw = Raw { format: "VASP EIGENVAL", system: h[4].trim().to_string(), main: set, nelect, ..Default::default() };
     beside(path, n_ions, &mut raw);
     Ok(raw)
 }

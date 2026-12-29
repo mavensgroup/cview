@@ -24,6 +24,13 @@ pub struct Bands {
     /// self-consistent run it started from and that run's file, when one
     /// was found. The run's own `efermi` comes from the path's k-points.
     pub scf_efermi: Option<(f64, std::path::PathBuf)>,
+    /// Lowest and highest energy of each band on that run's k-mesh, eV
+    /// absolute: `[spin][band]`.
+    pub scf_ranges: Option<Vec<Vec<(f64, f64)>>>,
+    /// Electrons in the cell, when the file says.
+    pub electrons: Option<f64>,
+    /// Spinor bands, of one electron each.
+    pub noncollinear: bool,
     pub spins: usize,
     /// K-points, fractional in the run's reciprocal basis.
     pub kpoints: Vec<[f64; 3]>,
@@ -55,8 +62,9 @@ pub struct BandComponent {
     /// The l, and the orbital columns, with any weight.
     pub ls: Vec<usize>,
     pub columns: Vec<usize>,
-    /// Atoms chosen by the user: they are in their types as well.
-    pub picked: bool,
+    /// Atoms chosen by the user, from 0 (they are in their types as well);
+    /// empty for an atom type.
+    pub picked: Vec<usize>,
 }
 
 /// Fat-band weights per spin, component, orbital column, channel, band and

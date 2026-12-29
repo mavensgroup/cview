@@ -183,6 +183,8 @@ pub fn parse_str(text: &str) -> io::Result<Dos> {
         system: kv.get("SYSTEM").cloned().unwrap_or_default(),
         energy,
         fermi_note: format!("{ef} Ry"),
+        efermi: Some(ef * RY_EV),
+        on_path: false,
         spins: 2,
         per: "formula unit",
         file_total: None,

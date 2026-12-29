@@ -248,6 +248,7 @@ fn to_dos(v: Read) -> io::Result<Dos> {
         }
     }
     if v.line_mode {
+        dos.on_path = true;
         dos.notes.push(
             "the k-points are a band path (line mode), not a sampling of the Brillouin zone: this DOS sums the \
              path's k-points and is not the crystal's DOS (shown as written)"

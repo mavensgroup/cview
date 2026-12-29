@@ -1,4 +1,5 @@
 // src/io.rs
+pub mod bands_dos;
 pub mod chgcar;
 pub mod sprkkr_bsf;
 pub mod sprkkr_dos;

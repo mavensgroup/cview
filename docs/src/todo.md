@@ -7,9 +7,10 @@ open an issue before starting on one so work isn't duplicated.
 
 In this order:
 
-- [ ] **Bands and DOS in one figure** when both are available: one energy
+- [x] **Bands and DOS in one figure** when both are available: one energy
   axis, matching colours for atom types and orbitals, spin in both panels.
-- [ ] **Band gap** readout: band edges and their k-points, direct or indirect.
+- [x] **Band gap** readout: band edges and their k-points, direct or indirect,
+  each spin channel, effective masses.
 - [ ] Fermi surfaces from BXSF files.
 - [ ] Phonon mode animation.
 - [ ] Planar-averaged potential and work function of slabs, from `LOCPOT`.

@@ -23,6 +23,11 @@ pub struct Dos {
     pub energy: Vec<f64>,
     /// The Fermi energy as the file gives it, with its unit, e.g. "0.74818 Ry".
     pub fermi_note: String,
+    /// E_F in eV on the file's own scale (its energies are `energy` + this),
+    /// to put the DOS beside bands of the same potential.
+    pub efermi: Option<f64>,
+    /// The k-points are a band path: not the crystal's DOS.
+    pub on_path: bool,
     /// 1, or 2 for a spin-polarized run: channel 0 is the file's first
     /// (spin up), channel 1 its second, as written. Readers never swap or
     /// merge them: the plot shows the file.
@@ -256,6 +261,8 @@ mod tests {
             system: String::new(),
             energy: vec![-2.0, -1.0, 0.0, 1.0],
             fermi_note: String::new(),
+            efermi: None,
+            on_path: false,
             spins: 2,
             per: "formula unit",
             file_total: None,

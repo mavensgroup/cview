@@ -671,7 +671,7 @@ fn rebuild_series(page: &Rc<RefCell<Page>>, ui: &Widgets) {
     }
 }
 
-fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) + 'static) {
+pub(crate) fn choose_file(win: &Window, start: Option<PathBuf>, on_file: impl Fn(PathBuf) + 'static) {
     let native = FileChooserNative::new(
         Some("Open Density of States"),
         Some(win),
