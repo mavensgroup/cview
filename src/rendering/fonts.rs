@@ -56,6 +56,7 @@ fn unpack(dir: &Path, name: &str, data: &[u8]) -> Result<PathBuf, String> {
     Ok(file)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn c_path(file: &Path) -> Result<std::ffi::CString, String> {
     std::ffi::CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())
 }
@@ -75,14 +76,55 @@ fn add(file: &Path) -> Result<(), String> {
     if ok != 0 { Ok(()) } else { Err(format!("fontconfig refused {}", file.display())) }
 }
 
+/// macOS: tell CoreText, whose fonts Pango lists there, for this process only.
+/// (Pango's own call is not implemented for CoreText.)
+#[cfg(target_os = "macos")]
+fn add(file: &Path) -> Result<(), String> {
+    use std::ffi::{c_void, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    #[cfg_attr(target_os = "macos", link(name = "CoreFoundation", kind = "framework"))]
+    extern "C" {
+        fn CFURLCreateFromFileSystemRepresentation(allocator: *const c_void, path: *const u8, length: isize, directory: u8) -> *const c_void;
+        fn CFErrorGetCode(error: *const c_void) -> isize;
+        fn CFRelease(object: *const c_void);
+    }
+    #[cfg_attr(target_os = "macos", link(name = "CoreText", kind = "framework"))]
+    extern "C" {
+        fn CTFontManagerRegisterFontsForURL(url: *const c_void, scope: u32, error: *mut *const c_void) -> bool;
+    }
+    /// kCTFontManagerScopeProcess.
+    const PROCESS: u32 = 1;
+    /// This file, or a font of its name, is registered already.
+    const THERE: [isize; 2] = [105, 305];
+    let path: &OsStr = file.as_os_str();
+    let bytes = path.as_bytes();
+    let refused = |why: String| Err(format!("CoreText refused {}{why}", file.display()));
+    // SAFETY: the bytes live through the call, which copies them; the objects
+    // made here are released once.
+    unsafe {
+        let url = CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0);
+        if url.is_null() {
+            return refused(String::new());
+        }
+        let mut error = std::ptr::null();
+        let ok = CTFontManagerRegisterFontsForURL(url, PROCESS, &mut error);
+        CFRelease(url);
+        let code = if error.is_null() { 0 } else { CFErrorGetCode(error) };
+        if !error.is_null() {
+            CFRelease(error);
+        }
+        if ok || THERE.contains(&code) { Ok(()) } else { refused(format!(" (error {code})")) }
+    }
+}
+
 /// A new font map, which reads the list of fonts again.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn refresh() {
     pangocairo::FontMap::set_default(None::<&pangocairo::FontMap>);
 }
 
-/// Windows and macOS, where CView brings its own Pango (1.56 or later).
-#[cfg(not(target_os = "linux"))]
+/// Windows, where CView brings its own Pango (1.56 or later).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn add(file: &Path) -> Result<(), String> {
     use gtk4::glib::{self, translate::ToGlibPtr};
     use gtk4::pango;
@@ -107,7 +149,7 @@ fn add(file: &Path) -> Result<(), String> {
     if ok != 0 { Ok(()) } else { Err(format!("Pango refused {}", file.display())) }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn refresh() {}
 
 #[cfg(test)]
