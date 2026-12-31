@@ -8,7 +8,7 @@ set -euo pipefail
 VERSION="${1:?usage: $0 <version, e.g. 1.3.1>}"
 ID="MAVENsResearchGroup.CView"
 URL="https://github.com/mavensgroup/cview/releases/download/v${VERSION}/cview-installer.exe"
-SCHEMA="1.10.0"
+SCHEMA="1.28.0"
 
 SHA=$(curl -fsSL "${URL}.sha256" | awk '{print toupper($1)}')
 [ ${#SHA} -eq 64 ] || { echo "could not read checksum from ${URL}.sha256" >&2; exit 1; }
