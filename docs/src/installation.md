@@ -9,6 +9,19 @@ CView releases may provide ready-to-install packages. Check the release assets f
 
 ## <i class="fab fa-windows"></i> Windows 10 / 11
 
+### With winget
+
+CView is in the Windows Package Manager. Open PowerShell or Terminal and run:
+
+```powershell
+winget install MAVENsResearchGroup.CView
+```
+
+winget downloads the installer from the CView Releases page, checks it against its checksum and runs it. Windows may ask for administrator permission. To update later, run `winget upgrade MAVENsResearchGroup.CView`.
+
+>[!NOTE]
+>A new release reaches winget some time after it appears on the Releases page. `winget show MAVENsResearchGroup.CView` tells which version it offers. For the newest one, use the installer below.
+
 ### Step-by-Step Installation
 
 1. **Download the installer**
@@ -132,7 +145,7 @@ CView will also appear in your applications menu.
 
 | Operating System | File to Download | Size | Installation Method |
 |------------------|------------------|------|---------------------|
-| **Windows 10/11** | `cview-installer.exe` | 19.8 MB | Run installer, click "Next" |
+| **Windows 10/11** | `cview-installer.exe` | 19.8 MB | Run installer, click "Next", or `winget install MAVENsResearchGroup.CView` |
 | **macOS 15+** (Apple Silicon) | `cview-macos-arm64.dmg` | 24 MB | Drag to Applications |
 | **Linux** (any distribution) | `cview.flatpak` | 1.11 MB | `flatpak install` |
 

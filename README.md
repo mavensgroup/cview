@@ -96,7 +96,7 @@ CView automatically detects file types based on extension and content.
 ## 🚀 Installation
 Detailed installation is available in [CView Documentation](https://mavensgroup.github.io/cview/installation.html)
 
-Ready-to-install packages are on the [Releases page](https://github.com/mavensgroup/cview/releases/latest).
+Ready-to-install packages are on the [Releases page](https://github.com/mavensgroup/cview/releases/latest). On Windows, `winget install MAVENsResearchGroup.CView` works too.
 
 After the first run, it can be run from anywhere in the system just by using `cview` in your
 terminal.
