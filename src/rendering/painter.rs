@@ -1539,10 +1539,13 @@ impl MomentArrow {
 // COORDINATE AXES DRAWING
 // ============================================================================
 
+/// The Cartesian axes in the lower left corner, turned with the structure and
+/// projected as `SceneBounds::project` does: x right, y down, larger z farther.
 pub fn draw_axes(cr: &cairo::Context, tab: &TabState, width: f64, height: f64) {
     let hud_size = (width * 0.12).clamp(60.0, 150.0);
-    let hud_cx = hud_size * 0.6;
-    let hud_cy = height - hud_size * 0.6;
+    // Room for an arrow in any direction: they turn with the structure.
+    let hud_cx = hud_size * 0.8;
+    let hud_cy = height - hud_size * 0.8;
 
     let rotation_matrix = tab.view.rotation_matrix();
 
@@ -1568,7 +1571,7 @@ pub fn draw_axes(cr: &cairo::Context, tab: &TabState, width: f64, height: f64) {
     let shaft_radius = 2.5;
     let head_radius = 6.0;
     let head_length = 16.0;
-    let axis_length = hud_size;
+    let axis_length = 0.7 * hud_size;
 
     for (r, color, show) in sorted_axes {
         if !*show {
@@ -1576,7 +1579,7 @@ pub fn draw_axes(cr: &cairo::Context, tab: &TabState, width: f64, height: f64) {
         }
 
         let dx = r[0] * axis_length;
-        let dy = -r[1] * axis_length;
+        let dy = r[1] * axis_length;
 
         let len_sq = dx * dx + dy * dy;
         if len_sq < 1.0 {
@@ -2094,5 +2097,82 @@ mod moment_color_tests {
         assert!(up.0 > 0.9 && up.1 > 0.9 && up.2 > 0.9, "{:?}", up);
         assert!(down.0 < 0.2 && down.1 < 0.2 && down.2 < 0.2, "{:?}", down);
         assert_ne!(up, style.moment_color);
+    }
+}
+
+#[cfg(test)]
+mod axes_tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::model::{Atom, Structure};
+    use crate::rendering::scene::calculate_scene;
+
+    const SIZE: i32 = 500;
+
+    /// Mean position and bounds of what axis `k` alone draws, hub left out.
+    fn arrow(tab: &mut TabState, k: usize) -> ([f64; 2], [i32; 4]) {
+        tab.view.show_axes = [k == 0, k == 1, k == 2];
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, SIZE, SIZE).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            draw_axes(&cr, tab, SIZE as f64, SIZE as f64);
+        }
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        let (mut sum, mut n, mut b) = ([0.0; 2], 0.0, [SIZE, SIZE, 0, 0]);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let px = &data[y as usize * stride + 4 * x as usize..][..4];
+                let (lo, hi) = (px[..3].iter().min().unwrap(), px[..3].iter().max().unwrap());
+                // Coloured, so not the grey hub.
+                if px[3] > 128 && hi - lo > 20 {
+                    sum = [sum[0] + x as f64, sum[1] + y as f64];
+                    n += 1.0;
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+                }
+            }
+        }
+        assert!(n > 0.0, "axis {k} is not drawn");
+        ([sum[0] / n, sum[1] / n], b)
+    }
+
+    #[test]
+    fn the_axes_point_where_the_atoms_go_and_stay_on_the_canvas() {
+        let mut tab = TabState::new(&Config::default());
+        tab.structure = Some(Structure {
+            lattice: [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+            atoms: vec![Atom {
+                element: "Fe".into(),
+                position: [0.0; 3],
+                original_index: 0,
+                oxidation: None,
+                occupancy: 1.0,
+                magmom: None,
+            }],
+            formula: String::new(),
+            is_periodic: true,
+        });
+        let hub = [60.0 * 0.8, SIZE as f64 - 60.0 * 0.8];
+        for angles in [(0.0, 0.0, 0.0), (20.0, 35.0, 10.0), (-70.0, 120.0, 200.0), (0.0, 0.0, 135.0)] {
+            tab.view.set_euler_xyz_deg(angles.0, angles.1, angles.2);
+            let (_, _, bounds) = calculate_scene(&tab, &Config::default(), 500.0, 500.0, false, None, None);
+            let origin = bounds.project([0.0; 3]);
+            for k in 0..3 {
+                let mut e = [0.0; 3];
+                e[k] = 1.0;
+                let p = bounds.project(e);
+                let want = [(p[0] - origin[0]) / bounds.scale, (p[1] - origin[1]) / bounds.scale];
+                let len = want[0].hypot(want[1]);
+                // Seen end-on there is no arrow, or hardly more than its head.
+                if len < 0.5 {
+                    continue;
+                }
+                let (mean, b) = arrow(&mut tab, k);
+                let got = [mean[0] - hub[0], mean[1] - hub[1]];
+                let cos = (got[0] * want[0] + got[1] * want[1]) / (got[0].hypot(got[1]) * len);
+                assert!(cos > 0.99, "axis {k} at {angles:?}: drawn towards {got:?}, atoms go {want:?}");
+                assert!(b[0] > 0 && b[1] > 0 && b[2] < SIZE - 1 && b[3] < SIZE - 1, "axis {k} cut off: {b:?}");
+            }
+        }
     }
 }
