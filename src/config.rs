@@ -9,9 +9,6 @@
 // Legacy/aspirational fields are retained for backward-compatible JSON deserialization
 // but are NOT exposed in the Preferences UI.  They carry `#[serde(default)]` so
 // missing keys in old config files won't cause parse failures.
-//
-// TODO: Wire default_atom_scale / default_bond_radius into TabState::new()
-// TODO: Wire cache_size_mb into RenderStyle::create_session_copy()
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -285,12 +282,12 @@ impl<'de> Deserialize<'de> for RenderStyle {
 }
 
 impl RenderStyle {
-    pub fn create_session_copy(&self) -> Self {
-        let mut copy = self.clone();
-        // Create fresh cache for new session
-        let cache_size_mb = 200.0; // TODO: Wire config.cache_size_mb here
-        copy.atom_cache = Rc::new(RefCell::new(SpriteCache::new(cache_size_mb)));
-        copy
+    /// This style with a sprite cache of its own (a clone would share it).
+    fn with_fresh_cache(&self, cache_size_mb: usize) -> Self {
+        // The size comes from a file people can edit: 0 would cache nothing,
+        // and a huge one would be reserved up front.
+        let mb = cache_size_mb.clamp(16, 2048);
+        Self { atom_cache: Rc::new(RefCell::new(SpriteCache::new(mb as f64))), ..self.clone() }
     }
 }
 
@@ -367,9 +364,9 @@ pub struct Config {
     #[serde(default = "d_true")]
     pub show_ghost_atoms: bool,
     #[serde(default = "d_atom_scale")]
-    pub default_atom_scale: f64, // TODO: wire into TabState::new()
+    pub default_atom_scale: f64,
     #[serde(default = "d_bond_rad")]
-    pub default_bond_radius: f64, // TODO: wire into TabState::new()
+    pub default_bond_radius: f64,
 
     // ── EXPORT / PLOT — charge density export defaults ──
     #[serde(default)]
@@ -487,6 +484,16 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The style a new tab starts with: the saved one, with the default atom
+    /// scale and bond radius of Preferences and a sprite cache of its own.
+    pub fn tab_style(&self) -> RenderStyle {
+        let mut style = self.style.with_fresh_cache(self.cache_size_mb);
+        // As far as the sliders go; a hand-edited 0 would hide every atom.
+        style.atom_scale = self.default_atom_scale.clamp(0.1, 1.5);
+        style.bond_radius = self.default_bond_radius.clamp(0.01, 0.5);
+        style
+    }
+
     pub fn load() -> (Self, String) {
         let path = Self::get_path();
         if path.exists() {
@@ -677,6 +684,19 @@ mod polyhedra_style_tests {
         }"#;
         let style: RenderStyle = serde_json::from_str(json).expect("old style must load");
         assert_eq!(style.polyhedra_style, PolyhedraStyle::default());
+    }
+
+    #[test]
+    fn a_new_tab_takes_its_sizes_from_preferences() {
+        let config = Config { default_atom_scale: 0.8, default_bond_radius: 0.2, ..Config::default() };
+        let style = crate::state::TabState::new(&config).style;
+        assert_eq!((style.atom_scale, style.bond_radius), (0.8, 0.2));
+        // Each tab has its own sprite cache.
+        assert!(!Rc::ptr_eq(&config.tab_style().atom_cache, &style.atom_cache));
+        // A settings file edited by hand must not hide every atom, or reserve
+        // all the memory there is.
+        let odd = Config { default_atom_scale: 0.0, cache_size_mb: usize::MAX, ..Config::default() };
+        assert!(odd.tab_style().atom_scale > 0.0);
     }
 
     #[test]

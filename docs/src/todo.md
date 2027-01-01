@@ -23,7 +23,7 @@ In this order:
   (asymmetric unit), and edit an existing structure the same way.
 - [x] **Add, move and replace atoms** by typed coordinates or at an
   interstitial site, with undo and redo for every structure edit.
-- [ ] Drag atoms with the mouse.
+- [x] **Drag atoms** with the mouse (`Ctrl` + drag), alone or with the selection.
 
 ## Visualization
 
@@ -130,8 +130,8 @@ In this order:
 - [x] Symmetry tolerance set in the Symmetry tab (0.01 Å by default).
 - [x] Band-path k-points written for the cell shown, or for CView's own
   primitive cell; orthorhombic axes in any order, unreduced monoclinic cells.
-- [ ] Measurements on five or more selected atoms (centroid, plane fit) and
-  explicit Distance / Angle / Dihedral buttons.
+- [x] **Measurements on five or more atoms** (centroid, plane fit), and buttons
+  for distances, angles, dihedrals, all pairs, centroid and plane.
 
 ## Automation
 

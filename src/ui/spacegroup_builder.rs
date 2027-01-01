@@ -12,10 +12,12 @@
 // clicking one adds a site there.
 
 use crate::menu::actions_file::{place_structure, OpenContext};
+use crate::physics::analysis::symmetry::QUICK_SEARCH_ATOMS;
 use crate::physics::operations::spacegroup_build::{self as sgb, Param};
 use crate::ui::structure::preview::Preview;
 use crate::ui::style::{card_body, group, prefixed_field};
 use crate::utils::console;
+use crate::utils::task::{self, JobHandle};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
@@ -25,6 +27,8 @@ use gtk4::{
 };
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -56,16 +60,11 @@ struct Row {
     auto_label: Rc<Cell<bool>>,
 }
 
-/// The tab an Edit window writes back to, as it was when the window opened.
-struct Target {
-    index: usize,
-    file_name: String,
-}
-
 struct Builder {
     ctx: OpenContext,
     mode: Mode,
-    target: Option<Target>,
+    /// The tab an Edit window writes back to, by its id.
+    target: Option<u64>,
     window: glib::WeakRef<Window>,
     group_dd: DropDown,
     setting_dd: DropDown,
@@ -98,29 +97,123 @@ struct Builder {
 
 /// Open the builder. In Edit mode it starts from the active structure
 /// (falls back to New when the active tab is empty).
+///
+/// Describing that structure needs a symmetry search, which can take minutes
+/// on a large supercell, so it runs on a worker; if it is not done at once, a
+/// small window says what is going on and can call it off.
 pub fn show(parent: &ApplicationWindow, ctx: OpenContext, mode: Mode) {
     let Some(state) = ctx.state.upgrade() else { return };
-
-    let (mode, start, target) = {
+    if mode == Mode::New {
+        return open(parent, ctx, None);
+    }
+    let (structure, target, tolerance) = {
         let st = state.borrow();
         let tab = st.tabs.get(st.active_tab_index);
-        match (mode, tab.and_then(|t| t.structure.as_ref().map(|s| (t, s)))) {
-            (Mode::Edit, Some((tab, _))) if tab.not_a_crystal().is_some() => {
-                let why = tab.not_a_crystal().unwrap_or_default();
-                console::log_warn(&format!("Space Group & Sites: {why} It has no space group or Wyckoff sites to edit."));
-                return;
-            }
-            (Mode::Edit, Some((tab, s))) => (
-                Mode::Edit,
-                Some(sgb::describe(s, st.config.symmetry_tolerance)),
-                Some(Target { index: st.active_tab_index, file_name: tab.file_name.clone() }),
-            ),
-            (Mode::Edit, None) => {
-                console::log_warn("Space Group & Sites: no structure open; starting a new one");
-                (Mode::New, None, None)
-            }
-            (Mode::New, _) => (Mode::New, None, None),
+        let Some((tab, s)) = tab.and_then(|t| t.structure.as_ref().map(|s| (t, s))) else {
+            drop(st);
+            console::log_warn("Space Group & Sites: no structure open; starting a new one");
+            return open(parent, ctx, None);
+        };
+        if let Some(why) = tab.not_a_crystal() {
+            console::log_warn(&format!("Space Group & Sites: {why} It has no space group or Wyckoff sites to edit."));
+            return;
         }
+        (Arc::new(s.clone()), tab.id, st.config.symmetry_tolerance)
+    };
+
+    let wait = Window::builder()
+        .title("Space Group & Sites")
+        .transient_for(parent)
+        .modal(false)
+        .resizable(false)
+        .build();
+    let n = structure.atoms.len();
+    let text = if n > QUICK_SEARCH_ATOMS {
+        format!("Finding the space group of {n} atoms…\nOn a cell this large it can take minutes. You can keep working.")
+    } else {
+        "Finding the space group…".to_string()
+    };
+    let spinner = gtk4::Spinner::new();
+    spinner.start();
+    let cancel = Button::with_label("Cancel");
+    cancel.set_halign(Align::End);
+    let line = GtkBox::new(Orientation::Horizontal, 12);
+    line.append(&spinner);
+    line.append(&Label::builder().label(&text).xalign(0.0).build());
+    let body = GtkBox::new(Orientation::Vertical, 12);
+    body.set_margin_top(15);
+    body.set_margin_bottom(15);
+    body.set_margin_start(15);
+    body.set_margin_end(15);
+    body.append(&line);
+    body.append(&cancel);
+    wait.set_child(Some(&body));
+
+    // Dropping the job calls the delivery off; closing the window does that.
+    let job: Rc<RefCell<Option<JobHandle>>> = Rc::default();
+    wait.connect_close_request({
+        let job = job.clone();
+        move |_| {
+            job.borrow_mut().take();
+            glib::Propagation::Proceed
+        }
+    });
+    cancel.connect_clicked({
+        let wait = wait.downgrade();
+        move |_| {
+            if let Some(w) = wait.upgrade() {
+                w.close();
+            }
+        }
+    });
+
+    let input = structure.clone();
+    let finished = Rc::new(Cell::new(false));
+    let handle = task::spawn(
+        move |_| {
+            // A panic must not leave the waiting window there for good.
+            let run = || sgb::describe(&input, tolerance);
+            Some(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                    .map_err(|p| task::panic_message(p.as_ref())),
+            )
+        },
+        {
+            let (wait, parent, finished) = (wait.clone(), parent.downgrade(), finished.clone());
+            move |found| {
+                finished.set(true);
+                wait.destroy();
+                let (Some(parent), Some(state)) = (parent.upgrade(), ctx.state.upgrade()) else { return };
+                if state.borrow_mut().tab_unchanged(target, &structure).is_none() {
+                    console::log_info(
+                        "Space Group & Sites not opened: the structure was changed or closed while its space group was being found.",
+                    );
+                    return;
+                }
+                match found {
+                    Ok(d) => open(&parent, ctx, Some((d, target))),
+                    Err(e) => console::log_error(&format!("Space Group & Sites: internal error ({e})")),
+                }
+            }
+        },
+    );
+    *job.borrow_mut() = Some(handle);
+    // Most searches end before anyone could read a window about them. The
+    // timer also keeps `job` alive until then; after it, the window does.
+    glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        if !finished.get() && job.borrow().is_some() {
+            wait.present();
+        }
+    });
+}
+
+/// The builder window. `start`: what it begins with and the tab (by id) it
+/// writes back to; None builds a new structure.
+fn open(parent: &ApplicationWindow, ctx: OpenContext, start: Option<(sgb::Description, u64)>) {
+    let Some(state) = ctx.state.upgrade() else { return };
+    let (mode, start, target) = match start {
+        Some((d, tab)) => (Mode::Edit, Some(d), Some(tab)),
+        None => (Mode::New, None, None),
     };
 
     let window = Window::builder()
@@ -1012,18 +1105,14 @@ impl Builder {
                 console::structure_changed(&op, &structure);
             }
             Mode::Edit => {
-                let (Some(state), Some(t)) = (self.ctx.state.upgrade(), self.target.as_ref()) else {
+                let (Some(state), Some(t)) = (self.ctx.state.upgrade(), self.target) else {
                     return;
                 };
                 {
                     let mut st = state.borrow_mut();
-                    let Some(tab) = st.tabs.get_mut(t.index).filter(|tab| tab.file_name == t.file_name)
-                    else {
+                    let Some(tab) = st.tabs.iter_mut().find(|tab| tab.id == t) else {
                         drop(st);
-                        console::log_error(
-                            "Space Group & Sites: the tab being edited was closed or moved; \
-                             reopen the editor on it.",
-                        );
+                        console::log_error("Space Group & Sites: the tab being edited was closed.");
                         return;
                     };
                     tab.commit("Edited space group & sites", structure, crate::state::Edit::Reindexed);

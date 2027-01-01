@@ -151,6 +151,7 @@ fn build_ui(app: &Application) -> menu::actions_file::OpenContext {
 
     let scroll_logs = ScrolledWindow::builder().child(&log_view).build();
     console_notebook.append_page(&scroll_logs, Some(&Label::new(Some("System Log"))));
+    ui::measure_bar::attach(&console_notebook, 0, &state);
 
     let info_frame = Frame::new(None);
     info_frame.set_child(Some(&console_notebook));

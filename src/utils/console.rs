@@ -145,8 +145,11 @@ fn do_append(cell: &'static OnceLock<glib::SendWeakRef<TextView>>, message: &str
       buffer.insert(&mut end, &msg);
       trim_lines(&buffer, MAX_LINES);
 
-      // Auto-scroll to bottom
-      let mark = buffer.create_mark(None, &buffer.end_iter(), false);
+      // Auto-scroll to the bottom, at the start of the last line: its end
+      // would also scroll sideways and hide the beginning of every line.
+      let mut last = buffer.end_iter();
+      last.set_line_offset(0);
+      let mark = buffer.create_mark(None, &last, false);
       view.scroll_to_mark(&mark, 0.0, true, 0.0, 1.0);
       buffer.delete_mark(&mark);
     }

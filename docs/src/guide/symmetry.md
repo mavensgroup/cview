@@ -30,6 +30,8 @@ The SPR-KKR potential writer keeps its own strict tolerance of 0.0001 Å.
 
 The search runs in the background: the Symmetry and Band Path pages show *Searching…* and the window stays usable. Its time grows steeply with the number of atoms (a rock-salt supercell: 512 atoms 2 s, 1,000 atoms about 30 s, and the looser-tolerance check takes twice that again), and once started it cannot be stopped. So for more than 500 atoms the pages do not search on their own: press **Find Space Group** or **Find Band Path**. For a supercell it is much faster to find the symmetry of the cell it was made from.
 
+**Toggle Primitive/Conventional** and **Space Group & Sites** search in the background too, for a cell of any size. Space Group & Sites shows a small window with a **Cancel** button while it waits.
+
 Up to version 1.3.7 the tolerance was fixed at 0.0001 Å.
 
 ## Outputs

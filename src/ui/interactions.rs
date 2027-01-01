@@ -19,6 +19,10 @@ use std::rc::Rc;
 /// VESTA — a swipe across the canvas gives a meaningful spin without overshooting.
 const DRAG_ROTATE_DEG_PER_PX: f64 = 0.4;
 
+/// A Ctrl+press on an atom is a click until the pointer has gone this far
+/// (px): a shaky hand must not move atoms.
+const DRAG_THRESHOLD_PX: f64 = 4.0;
+
 pub fn setup_interactions(
     window: &ApplicationWindow,
     state: Rc<RefCell<AppState>>,
@@ -41,6 +45,15 @@ pub fn setup_interactions(
 
         // B. Selection keys, shared with the Edit menu entries. Handled here,
         // after any focused text field, rather than as app accelerators.
+        if keyval == gdk::Key::Escape {
+            // First of all Esc calls off a move in progress.
+            if let Some(d) = st.active_tab_mut().interaction.atom_drag.as_mut().filter(|d| !d.cancelled) {
+                d.cancelled = true;
+                drop(st);
+                da.queue_draw();
+                return glib::Propagation::Stop;
+            }
+        }
         let edit_action = match keyval {
             gdk::Key::Delete => Some("app.delete_selected"),
             gdk::Key::Escape => Some("app.clear_selection"),
@@ -85,12 +98,18 @@ pub fn setup_interactions(
     // 2. MOUSE DRAG
     let drag = GestureDrag::new();
     let s = state.clone();
-    drag.connect_drag_begin(move |_, x, y| {
+    drag.connect_drag_begin(move |gesture, x, y| {
         let mut st = s.borrow_mut();
         let tab = st.active_tab_mut();
         tab.interaction.drag_prev_offset = (0.0, 0.0);
         if tab.interaction.is_shift_pressed {
             tab.interaction.selection_box = Some(((x, y), (x, y)));
+        } else if ctrl_held(gesture) {
+            let widget = gesture.widget();
+            let (_, bounds, hit) = pick(&st, x, y, widget.width() as f64, widget.height() as f64);
+            if let Some(atom) = hit {
+                st.begin_atom_drag(atom, bounds);
+            }
         }
     });
 
@@ -101,7 +120,23 @@ pub fn setup_interactions(
         let mut st = s.borrow_mut();
         let tab = st.active_tab_mut();
 
-        if tab.interaction.is_shift_pressed {
+        if let Some(d) = &tab.interaction.atom_drag {
+            let started = d.delta != [0.0; 3] || x.hypot(y) > DRAG_THRESHOLD_PX;
+            if started && !d.cancelled {
+                // Cells of a magnetization mesh are a grid, not atoms.
+                if tab.structure.as_ref().is_some_and(|s| s.is_ovf_mesh()) {
+                    if let Some(d) = &mut tab.interaction.atom_drag {
+                        d.cancelled = true;
+                    }
+                    console::log_warn("The cells of a magnetization mesh cannot be moved.");
+                    return;
+                }
+                st.drag_atoms_to(x, y);
+                drop(st);
+                da.set_cursor_from_name(Some("grabbing"));
+                da.queue_draw();
+            }
+        } else if tab.interaction.is_shift_pressed {
             if let Some((start, _)) = tab.interaction.selection_box {
                 let current_x = start.0 + x;
                 let current_y = start.1 + y;
@@ -130,6 +165,21 @@ pub fn setup_interactions(
 
     drag.connect_drag_end(move |_, x, y| {
         let mut st = s.borrow_mut();
+
+        if let Some(d) = &st.active_tab().interaction.atom_drag {
+            let click = (!d.cancelled && d.delta == [0.0; 3]).then(|| d.grabbed.clone());
+            st.end_atom_drag();
+            if let Some(atom) = click {
+                // Ctrl+click selects, as a plain click does.
+                let (atoms, _, _) =
+                    scene::calculate_scene(st.active_tab(), &st.config, da.width() as f64, da.height() as f64, false, None, None);
+                toggle_pick(&mut st, atom, &atoms);
+            }
+            drop(st);
+            da.set_cursor_from_name(None);
+            da.queue_draw();
+            return;
+        }
 
         let is_shift = st.active_tab().interaction.is_shift_pressed;
 
@@ -204,6 +254,10 @@ pub fn setup_interactions(
     scroll.connect_scroll(move |_, _, dy| {
         let mut st = s.borrow_mut();
         let tab = st.active_tab_mut();
+        if tab.interaction.atom_drag.is_some() {
+            // The view holds still while an atom is being placed in it.
+            return glib::Propagation::Stop;
+        }
         // Bounded: past this nothing more can be seen, and coming back
         // from 10^-19 took hundreds of steps.
         let factor = if dy > 0.0 { 0.9 } else { 1.1 };
@@ -230,80 +284,74 @@ pub fn setup_interactions(
         }
 
         let widget = gesture.widget();
-        let w = widget.width() as f64;
-        let h = widget.height() as f64;
-
-        let show_ghosts = st.active_tab().view.show_full_unit_cell;
-
-        let (atoms, _, _) =
-            scene::calculate_scene(st.active_tab(), &st.config, w, h, false, None, None);
-        let sites = partial_sites(&st);
-
-        let mut sorted_atoms: Vec<_> = atoms.iter().collect();
-        sorted_atoms.sort_by(|a, b| {
-            b.screen_pos[2]
-                .partial_cmp(&a.screen_pos[2])
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        let mut clicked: Option<SelectedAtom> = None;
-        for atom in &sorted_atoms {
-            // Coordination-only ghosts are never drawn; never select them.
-            if atom.is_coord_only {
-                continue;
-            }
-            // Visible ghosts are only present on screen if "Show Full Unit Cell"
-            // is on. When it's off, don't allow clicking through to a hidden one.
-            if atom.is_ghost && !show_ghosts {
-                continue;
-            }
-            if sites.is_hidden(atom.original_index) {
-                continue;
-            }
-            let dx = atom.screen_pos[0] - x;
-            let dy = atom.screen_pos[1] - y;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist <= atom.screen_radius + 4.0 {
-                clicked = Some(SelectedAtom {
-                    unique_id: atom.unique_id,
-                    original_index: atom.original_index,
-                    cart_pos: atom.cart_pos,
-                    element: atom.element.clone(),
-                    seq: 0,
-                });
-                break;
-            }
+        let (atoms, _, hit) = pick(&st, x, y, widget.width() as f64, widget.height() as f64);
+        let Some(atom) = hit else { return };
+        // Ctrl+press takes hold of the atom; the drag decides on release
+        // whether it was a click.
+        if gesture.current_button() == gdk::BUTTON_PRIMARY && ctrl_held(gesture) {
+            return;
         }
-
-        if let Some(sel) = clicked {
-            let clicked_id = sel.unique_id;
-            st.toggle_selection(sel);
-
-            let tab = st.active_tab();
-            // Measured in pick order, from the cart_pos captured at selection
-            // time — ghost copies sit away from structure.atoms[original_index].
-            let picked = tab.interaction.selected_in_order();
-            let text = report::measurement_report(&picked, tab.structure.as_ref());
-            console::info(&text);
-
-            // Picking the centre atom of a polyhedron also reports its
-            // coordination geometry.
-            if tab.interaction.selected.contains_key(&clicked_id) {
-                if let Some(polys) = crate::rendering::polyhedra::build_for_tab(&atoms, tab) {
-                    if let Some(p) = polys
-                        .iter()
-                        .find(|p| atoms[p.center_idx].unique_id == clicked_id)
-                    {
-                        console::info(&report::polyhedron_report(p, &atoms));
-                    }
-                }
-            }
-
-            da.queue_draw();
-        }
+        toggle_pick(&mut st, atom, &atoms);
+        da.queue_draw();
     });
 
     drawing_area.add_controller(click);
+}
+
+fn ctrl_held(gesture: &impl IsA<gtk::EventController>) -> bool {
+    gesture.current_event_state().contains(gdk::ModifierType::CONTROL_MASK)
+}
+
+/// The scene as it is drawn in a `w` × `h` canvas, and the atom at (x, y).
+fn pick(
+    st: &AppState,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> (Vec<scene::RenderAtom>, scene::SceneBounds, Option<SelectedAtom>) {
+    let show_ghosts = st.active_tab().view.show_full_unit_cell;
+    let (atoms, _, bounds) = scene::calculate_scene(st.active_tab(), &st.config, w, h, false, None, None);
+    let sites = partial_sites(st);
+    let hit = atoms
+        .iter()
+        // Coordination-only ghosts are never drawn, and visible ghosts only
+        // with "Show Full Unit Cell" on; neither can be clicked when unseen.
+        .filter(|a| !a.is_coord_only && (!a.is_ghost || show_ghosts) && !sites.is_hidden(a.original_index))
+        .filter(|a| (a.screen_pos[0] - x).hypot(a.screen_pos[1] - y) <= a.screen_radius + 4.0)
+        // The one in front: larger z is farther from the viewer.
+        .min_by(|a, b| a.screen_pos[2].total_cmp(&b.screen_pos[2]))
+        .map(|a| SelectedAtom {
+            unique_id: a.unique_id,
+            original_index: a.original_index,
+            cart_pos: a.cart_pos,
+            element: a.element.clone(),
+            seq: 0,
+        });
+    (atoms, bounds, hit)
+}
+
+/// Add `atom` to the selection or take it out, and report what the selected
+/// atoms measure.
+fn toggle_pick(st: &mut AppState, atom: SelectedAtom, atoms: &[scene::RenderAtom]) {
+    let clicked_id = atom.unique_id;
+    st.toggle_selection(atom);
+
+    let tab = st.active_tab();
+    // Measured in pick order, from the cart_pos captured at selection
+    // time — ghost copies sit away from structure.atoms[original_index].
+    let picked = tab.interaction.selected_in_order();
+    console::info(&report::measurement_report(&picked, tab.structure.as_ref()));
+
+    // Picking the centre atom of a polyhedron also reports its
+    // coordination geometry.
+    if tab.interaction.selected.contains_key(&clicked_id) {
+        if let Some(polys) = crate::rendering::polyhedra::build_for_tab(atoms, tab) {
+            if let Some(p) = polys.iter().find(|p| atoms[p.center_idx].unique_id == clicked_id) {
+                console::info(&report::polyhedron_report(p, atoms));
+            }
+        }
+    }
 }
 
 /// Select every atom instance that is drawn and pickable on the active tab
@@ -338,4 +386,48 @@ fn partial_sites(st: &AppState) -> PartialSites {
         .as_ref()
         .map(PartialSites::build)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Atom, Structure};
+
+    #[test]
+    fn a_click_takes_the_atom_in_front() {
+        // Seen along z, with the atom at small z nearer to the viewer (the
+        // painter draws from large z to small).
+        let atoms = [("Na", 2.4), ("Cl", 5.6)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(el, z))| Atom {
+                element: el.into(),
+                position: [4.0, 4.0, z],
+                original_index: i,
+                oxidation: None,
+                occupancy: 1.0,
+                magmom: None,
+            })
+            .collect();
+        let mut st = AppState {
+            load_jobs: vec![],
+            tabs: vec![],
+            active_tab_index: 0,
+            config: crate::config::Config::default(),
+        };
+        st.add_tab(
+            Structure {
+                lattice: [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]],
+                atoms,
+                formula: String::new(),
+                is_periodic: true,
+            },
+            "two".into(),
+        );
+        let hit = |st: &AppState, x: f64, y: f64| pick(st, x, y, 400.0, 400.0).2.map(|a| a.element);
+        assert_eq!(hit(&st, 200.0, 200.0).as_deref(), Some("Na"));
+        st.active_tab_mut().view.set_euler_xyz_deg(180.0, 0.0, 0.0);
+        assert_eq!(hit(&st, 200.0, 200.0).as_deref(), Some("Cl"));
+        assert_eq!(hit(&st, 5.0, 5.0), None);
+    }
 }

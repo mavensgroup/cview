@@ -139,8 +139,25 @@ impl AtomOverride {
     }
 }
 
+/// Atoms being moved with the mouse. The structure is not touched until they
+/// are let go: the scene draws them at `delta` meanwhile.
+pub struct AtomDrag {
+    /// Atoms moved, by index into `structure.atoms`.
+    pub atoms: std::collections::HashSet<usize>,
+    /// The instance under the pointer.
+    pub grabbed: SelectedAtom,
+    /// How far they have been moved, Å (Cartesian).
+    pub delta: [f64; 3],
+    /// The projection when the drag began, kept until it ends.
+    pub view: crate::rendering::scene::SceneBounds,
+    /// Called off (Esc, or an edit in the meantime): nothing moves any more,
+    /// and the rest of the gesture does nothing.
+    pub cancelled: bool,
+}
+
 #[derive(Default)]
 pub struct InteractionState {
+    pub atom_drag: Option<AtomDrag>,
     pub selected: HashMap<usize, SelectedAtom>,
     pub is_shift_pressed: bool,
     pub selection_box: Option<((f64, f64), (f64, f64))>,
@@ -165,6 +182,16 @@ impl InteractionState {
         atom.seq = self.selection_seq;
         self.selected.insert(atom.unique_id, atom);
         true
+    }
+
+    /// Where a picked atom is on screen now: its place, or where it is being
+    /// dragged.
+    pub fn position_of(&self, atom: &SelectedAtom) -> [f64; 3] {
+        let mut p = atom.cart_pos;
+        if let Some(d) = self.atom_drag.as_ref().filter(|d| !d.cancelled && d.atoms.contains(&atom.original_index)) {
+            p.iter_mut().zip(d.delta).for_each(|(x, d)| *x += d);
+        }
+        p
     }
 
     /// Selected atoms in the order they were picked.
@@ -288,6 +315,8 @@ pub struct InterstitialOverlay {
 }
 
 pub struct TabState {
+    /// Names this tab for the whole session; indices shift when tabs close.
+    pub id: u64,
     pub structure: Option<Structure>,
     pub original_structure: Option<Structure>,
     pub miller_planes: Vec<MillerPlane>,
@@ -336,14 +365,16 @@ pub struct TabState {
 
 impl TabState {
     pub fn new(global_config: &Config) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             structure: None,
             original_structure: None,
             miller_planes: Vec::new(),
             file_name: String::from("Untitled"),
             view: ViewState::from_config(global_config),
             interaction: InteractionState::default(),
-            style: global_config.style.create_session_copy(),
+            style: global_config.tab_style(),
             kpath_result: None,
             void_result: None,
             interstitial: None,
@@ -544,6 +575,10 @@ impl TabState {
     }
 
     fn after_replace(&mut self, edit: Edit) {
+        // An edit during a drag (undo, by keyboard) wins over it.
+        if let Some(d) = &mut self.interaction.atom_drag {
+            d.cancelled = true;
+        }
         if edit != Edit::Species {
             self.interaction.selected.clear();
         }
@@ -762,6 +797,16 @@ impl AppState {
         (state, log)
     }
 
+    /// The tab called `id`, while it is still open and still holds the same
+    /// structure as `expected`: for a result computed on a worker, which must
+    /// not overwrite what the user did in the meantime.
+    pub fn tab_unchanged(&mut self, id: u64, expected: &Structure) -> Option<&mut TabState> {
+        self.tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .filter(|t| t.structure.as_ref() == Some(expected))
+    }
+
     pub fn active_tab(&self) -> &TabState {
         &self.tabs[self.active_tab_index]
     }
@@ -827,6 +872,104 @@ impl AppState {
         let new = crate::physics::operations::basis::remove_selection(structure, &indices);
         let op = format!("Deleted {} atom(s)", indices.len());
         tab.commit(&op, new, Edit::Reindexed);
+    }
+
+    /// Take hold of `grabbed` to move it: with the rest of the selection when
+    /// it is part of it, alone when it is not. `view` is the projection it was
+    /// picked in.
+    pub fn begin_atom_drag(&mut self, grabbed: SelectedAtom, view: crate::rendering::scene::SceneBounds) {
+        let interaction = &mut self.active_tab_mut().interaction;
+        // Any copy of a selected atom takes hold of the selection: copies
+        // move together.
+        let selected = interaction.selected.values().any(|a| a.original_index == grabbed.original_index);
+        let atoms = if selected {
+            interaction.selected.values().map(|a| a.original_index).collect()
+        } else {
+            [grabbed.original_index].into()
+        };
+        interaction.atom_drag = Some(AtomDrag { atoms, grabbed, delta: [0.0; 3], view, cancelled: false });
+    }
+
+    /// The pointer is now (dx, dy) pixels from where the drag began.
+    pub fn drag_atoms_to(&mut self, dx: f64, dy: f64) {
+        if let Some(d) = self.active_tab_mut().interaction.atom_drag.as_mut().filter(|d| !d.cancelled) {
+            d.delta = d.view.drag_vector(dx, dy);
+        }
+    }
+
+    /// Let go of the atoms: their move becomes one edit, and the selection
+    /// stays as it was. A drag left behind on another tab is dropped. Returns
+    /// whether anything moved.
+    pub fn end_atom_drag(&mut self) -> bool {
+        use crate::physics::operations::atom_edit;
+        let active = self.active_tab_index;
+        let mut drag = None;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            let taken = tab.interaction.atom_drag.take();
+            if i == active {
+                drag = taken;
+            }
+        }
+        let Some(d) = drag.filter(|d| !d.cancelled && d.delta != [0.0; 3]) else { return false };
+        let tab = self.active_tab_mut();
+        let Some(s) = &tab.structure else { return false };
+        let mut moved: Vec<usize> = d.atoms.into_iter().collect();
+        moved.sort_unstable();
+        let mut new = atom_edit::translate_atoms(s, &moved, d.delta);
+        // Images are not drawn for a molecular system, so there is nothing to
+        // bring back into view.
+        let wrapped = if new.is_periodic && tab.topology().is_none() {
+            atom_edit::wrap_far_atoms(&mut new, &moved, crate::rendering::scene::COORD_RANGE)
+        } else {
+            0
+        };
+        let [x, y, z] = d.delta;
+        let what = match moved.as_slice() {
+            [i] => format!("{} #{i}", new.atoms[*i].element),
+            many => format!("{} atoms", many.len()),
+        };
+        let op = format!("Moved {what} by {:.3} Å ({x:.3}, {y:.3}, {z:.3})", (x * x + y * y + z * z).sqrt());
+        let contact = atom_edit::closest_contact(&new, &moved);
+        let close = contact.filter(|&(i, j, dist)| atom_edit::overlapping(&new, i, j, dist)).map(|(i, j, dist)| {
+            format!(
+                "{} #{i} is now only {dist:.3} Å from {} #{j}: the atoms overlap.",
+                new.atoms[i].element, new.atoms[j].element
+            )
+        });
+
+        let picks: Vec<SelectedAtom> = tab.interaction.selected_in_order().into_iter().cloned().collect();
+        tab.commit(&op, new, Edit::Geometry);
+        if wrapped > 0 {
+            crate::utils::console::log_info(&format!(
+                "{wrapped} atom(s) taken out of the cell were put back in it by whole lattice vectors."
+            ));
+        }
+        if let Some(text) = close {
+            crate::utils::console::log_warn(&text);
+        }
+        self.reselect(picks);
+        true
+    }
+
+    /// Pick the same instances again after an edit that moved atoms but kept
+    /// their indices; an image no longer drawn gives way to the atom itself.
+    fn reselect(&mut self, picks: Vec<SelectedAtom>) {
+        if picks.is_empty() {
+            return;
+        }
+        let (atoms, _, _) =
+            crate::rendering::scene::calculate_scene(self.active_tab(), &self.config, 1.0, 1.0, false, None, None);
+        let drawn: HashMap<usize, [f64; 3]> =
+            atoms.iter().filter(|a| !a.is_coord_only).map(|a| (a.unique_id, a.cart_pos)).collect();
+        let own: HashMap<usize, (usize, [f64; 3])> =
+            atoms.iter().filter(|a| !a.is_ghost).map(|a| (a.original_index, (a.unique_id, a.cart_pos))).collect();
+        let interaction = &mut self.active_tab_mut().interaction;
+        for p in picks {
+            let place = drawn.get(&p.unique_id).map(|&c| (p.unique_id, c)).or_else(|| own.get(&p.original_index).copied());
+            if let Some((unique_id, cart_pos)) = place {
+                interaction.select(SelectedAtom { unique_id, cart_pos, ..p });
+            }
+        }
     }
 
     /// Select the in-cell instance of each atom in `indices`, in that pick
@@ -1045,5 +1188,182 @@ mod tests {
         assert_eq!(app.active_tab().structure.as_ref().unwrap().formula, "FeO");
         app.undo();
         assert_eq!(elements(app.active_tab()), ["Fe", "O", "O"]);
+    }
+
+    /// An app showing `s` in an 800 × 600 window, turned so that the screen
+    /// axes are not the cell's.
+    fn app_with(s: Structure) -> AppState {
+        let mut app =
+            AppState { load_jobs: vec![], tabs: vec![tab_with(s)], active_tab_index: 0, config: Config::default() };
+        app.active_tab_mut().view.set_euler_xyz_deg(20.0, 35.0, 10.0);
+        app
+    }
+
+    type Scene = (Vec<crate::rendering::scene::RenderAtom>, crate::rendering::scene::SceneBounds);
+
+    fn scene(app: &AppState) -> Scene {
+        let (atoms, _, bounds) =
+            crate::rendering::scene::calculate_scene(app.active_tab(), &app.config, 800.0, 600.0, false, None, None);
+        (atoms, bounds)
+    }
+
+    /// The atom itself (not an image) as picked on screen.
+    fn instance(app: &AppState, index: usize) -> SelectedAtom {
+        let (atoms, _) = scene(app);
+        let a = atoms.iter().find(|a| a.original_index == index && !a.is_ghost).unwrap();
+        SelectedAtom {
+            unique_id: a.unique_id,
+            original_index: index,
+            cart_pos: a.cart_pos,
+            element: a.element.clone(),
+            seq: 0,
+        }
+    }
+
+    fn on_screen(app: &AppState, unique_id: usize) -> [f64; 3] {
+        scene(app).0.iter().find(|a| a.unique_id == unique_id).unwrap().screen_pos
+    }
+
+    #[test]
+    fn a_dragged_atom_stays_under_the_pointer_and_at_its_depth() {
+        let mut app = app_with(chain(&["Fe", "O", "O"]));
+        let grabbed = instance(&app, 1);
+        let (id, before, other) = (grabbed.unique_id, on_screen(&app, grabbed.unique_id), instance(&app, 0).unique_id);
+        let still = on_screen(&app, other);
+        let (_, bounds) = scene(&app);
+        app.begin_atom_drag(grabbed, bounds);
+        // Far enough to leave the cell, where the fit to the window would
+        // otherwise zoom out, and the atom would stop being drawn.
+        for (dx, dy) in [(30.0, -12.0), (900.0, 700.0)] {
+            app.drag_atoms_to(dx, dy);
+            let now = on_screen(&app, id);
+            assert!((now[0] - before[0] - dx).abs() < 1e-6 && (now[1] - before[1] - dy).abs() < 1e-6, "{now:?}");
+            assert!((now[2] - before[2]).abs() < 1e-9, "depth changed");
+            assert_eq!(on_screen(&app, other), still, "the rest of the view must hold still");
+        }
+        // Nothing is edited until the button is released.
+        assert_eq!(app.active_tab().structure.as_ref().unwrap().atoms[1].position, [1.0, 0.0, 0.0]);
+        assert!(!app.active_tab().history.can_undo());
+    }
+
+    #[test]
+    fn letting_go_is_one_undoable_edit_that_keeps_the_selection() {
+        let mut app = app_with(chain(&["Fe", "O", "O"]));
+        for i in [2, 0] {
+            let a = instance(&app, i);
+            app.toggle_selection(a);
+        }
+        let (_, bounds) = scene(&app);
+        let d = bounds.drag_vector(25.0, 10.0);
+        // Atom 2 is selected, so atom 0 goes with it; atom 1 stays.
+        let grabbed = instance(&app, 2);
+        app.begin_atom_drag(grabbed, bounds);
+        for step in 1..=5 {
+            app.drag_atoms_to(5.0 * step as f64, 2.0 * step as f64);
+        }
+        assert!(app.end_atom_drag());
+        let at = |app: &AppState, i: usize| app.active_tab().structure.as_ref().unwrap().atoms[i].position;
+        for (i, x0) in [(0, 0.0), (2, 2.0)] {
+            for (got, want) in at(&app, i).iter().zip([x0 + d[0], d[1], d[2]]) {
+                assert!((got - want).abs() < 1e-9);
+            }
+        }
+        assert_eq!(at(&app, 1), [1.0, 0.0, 0.0]);
+        // Same atoms, same order, measured where they are now.
+        let picked: Vec<(usize, [f64; 3])> = app
+            .active_tab()
+            .interaction
+            .selected_in_order()
+            .iter()
+            .map(|a| (a.original_index, a.cart_pos))
+            .collect();
+        assert_eq!(picked.iter().map(|p| p.0).collect::<Vec<_>>(), [2, 0]);
+        for (i, p) in picked {
+            assert!(p.iter().zip(at(&app, i)).all(|(a, b)| (a - b).abs() < 1e-9));
+        }
+        app.undo();
+        assert_eq!(at(&app, 2), [2.0, 0.0, 0.0]);
+        assert!(!app.active_tab().history.can_undo(), "one drag is one step");
+    }
+
+    #[test]
+    fn an_unselected_atom_moves_alone() {
+        let mut app = app_with(chain(&["Fe", "O", "O"]));
+        let sel = instance(&app, 0);
+        app.toggle_selection(sel);
+        let (_, bounds) = scene(&app);
+        let grabbed = instance(&app, 1);
+        app.begin_atom_drag(grabbed, bounds);
+        app.drag_atoms_to(20.0, 0.0);
+        assert!(app.end_atom_drag());
+        let s = app.active_tab().structure.as_ref().unwrap();
+        assert_eq!(s.atoms[0].position, [0.0; 3]);
+        assert_ne!(s.atoms[1].position, [1.0, 0.0, 0.0]);
+        let ids: Vec<usize> = app.active_tab().interaction.selected.values().map(|a| a.original_index).collect();
+        assert_eq!(ids, [0]);
+    }
+
+    #[test]
+    fn an_atom_taken_far_out_of_the_cell_comes_back_into_it() {
+        let mut app = app_with(chain(&["Fe", "O"]));
+        let (_, bounds) = scene(&app);
+        let grabbed = instance(&app, 1);
+        app.begin_atom_drag(grabbed, bounds);
+        app.drag_atoms_to(5000.0, 3000.0);
+        assert!(app.end_atom_drag());
+        let p = app.active_tab().structure.as_ref().unwrap().atoms[1].position;
+        assert!(p.iter().all(|x| (0.0..10.0).contains(x)), "{p:?}");
+    }
+
+    #[test]
+    fn a_drag_that_is_called_off_changes_nothing() {
+        let mut app = app_with(chain(&["Fe", "O"]));
+        let start = |app: &mut AppState| {
+            let (_, bounds) = scene(app);
+            let grabbed = instance(app, 1);
+            app.begin_atom_drag(grabbed, bounds);
+            app.drag_atoms_to(40.0, 0.0);
+        };
+        // Esc.
+        start(&mut app);
+        app.active_tab_mut().interaction.atom_drag.as_mut().unwrap().cancelled = true;
+        app.drag_atoms_to(80.0, 0.0);
+        assert!(!app.end_atom_drag());
+        // An edit from the keyboard in the meantime.
+        start(&mut app);
+        app.active_tab_mut().commit("x", chain(&["Fe"]), Edit::Reindexed);
+        assert!(!app.end_atom_drag());
+        assert_eq!(elements(app.active_tab()), ["Fe"]);
+        // Another tab in front when the button is released.
+        start_on_first_then_switch(&mut app);
+        assert!(!app.end_atom_drag());
+        assert!(app.tabs.iter().all(|t| t.interaction.atom_drag.is_none()));
+    }
+
+    fn start_on_first_then_switch(app: &mut AppState) {
+        let (_, bounds) = scene(app);
+        let grabbed = instance(app, 0);
+        app.begin_atom_drag(grabbed, bounds);
+        app.drag_atoms_to(40.0, 0.0);
+        app.tabs.push(tab_with(chain(&["Ni"])));
+        app.active_tab_index = 1;
+    }
+
+    #[test]
+    fn a_result_from_a_worker_finds_its_tab_only_while_nothing_changed() {
+        let s = chain(&["Fe", "O"]);
+        let mut app = app_with(s.clone());
+        app.tabs.insert(0, tab_with(chain(&["Ni"])));
+        let id = app.tabs[1].id;
+        assert_ne!(app.tabs[0].id, id);
+        // Closing a tab before it moves it, and it is still found.
+        app.remove_tab(0);
+        assert!(app.tab_unchanged(id, &s).is_some());
+        app.tabs[0].commit("x", chain(&["Co", "O"]), Edit::Species);
+        assert!(app.tab_unchanged(id, &s).is_none(), "edited meanwhile");
+        app.tabs[0].undo();
+        assert!(app.tab_unchanged(id, &s).is_some());
+        app.remove_tab(0);
+        assert!(app.tab_unchanged(id, &s).is_none(), "closed meanwhile");
     }
 }

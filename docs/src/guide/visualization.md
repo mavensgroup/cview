@@ -174,7 +174,7 @@ Each element in the structure has an individual transparency slider in the **Ato
 
 The **Bonds** section in the sidebar controls:
 
-- **Bond Radius**: Thickness of bond cylinders (default: 0.12 Å)
+- **Bond Radius**: Thickness of bond cylinders (0.12 Å, or the **Default Bond Radius** of Preferences → Appearance, where **Default Atom Scale** is too). The defaults apply to the structure on screen and to every one opened later.
 - **Bond Rules…**: Which element pairs bond, and over what distance (also **View → Bond Rules…**)
 - **Bond Color**: RGB picker for custom bond colors
 
@@ -273,6 +273,34 @@ This visualization immediately reveals the corner-sharing connectivity character
 
 ---
 
+## Measurements
+
+Click atoms one after the other. Each gets a letter, A, B, C… in the order you pick them, and *Structure Info* reports what their number suggests:
+
+| Atoms | Report |
+|:---|:---|
+| 2 | The distance. In a crystal also the shortest distance to a periodic copy of B, if another copy is nearer. |
+| 3 | The angle A-B-C and the three distances |
+| 4 | The dihedral angle A-B-C-D, the two angles and the distances along it |
+| 5 or more | The centroid (Å and fractional), the distances from A, and the plane through the atoms |
+
+Distances, angles and the dihedral of up to four atoms are also drawn on the structure. The letters are left out for more than 26 atoms.
+
+The buttons beside the *Structure Info* tab ask for one measurement of the selected atoms, whatever their number suggests. A button is greyed out while too few atoms (or too many) are selected.
+
+| Button | Atoms | Gives |
+|:---|:---|:---|
+| **Distance** | 2 or more | Distances along the picking order, each with the shortest periodic one if that is shorter |
+| **Angle** | 3 or more | For three atoms, the angle at each of them; for more, the angles along the picking order |
+| **Dihedral** | 4 or more | Dihedral angles along the picking order |
+| **All Pairs** | 2 to 50 | The distance of every pair, shortest first |
+| **Centroid** | 2 or more | The centroid and each atom's distance from it: how far a cation sits off the centre of its cage, for example, when compared with the cation's position |
+| **Plane** | 3 or more | The least-squares plane: its normal, the RMSD, and each atom's distance from it, positive along the normal |
+
+Everything is measured between the copies you clicked. The normal is a Cartesian vector, not (h k l). Long lists stop after 30 lines, except **All Pairs**.
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -294,7 +322,9 @@ This visualization immediately reveals the corner-sharing connectivity character
 | `Ctrl + Shift + P` | Trajectory Player (relaxation / MD files) |
 | **Mouse scroll** | Zoom in/out |
 | **Left-click drag** | Rotate structure |
-| **Shift + click** | Multi-select atoms |
+| **Click** an atom | Select it, or take it out of the selection |
+| **Shift + drag** | Select the atoms in a box |
+| **Ctrl + drag** an atom | [Move it](building.md#moving-atoms-with-the-mouse), with the other selected atoms if it is one of them; `Esc` calls it off |
 
 ---
 

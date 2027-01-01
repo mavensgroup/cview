@@ -1,14 +1,19 @@
 // src/menu/actions_tools.rs
 
+use crate::model::Structure;
+use crate::physics::analysis::symmetry::QUICK_SEARCH_ATOMS;
 use crate::physics::operations::conversion::{convert_structure, CellType};
 use crate::state::AppState;
 use crate::ui::dialogs::miller_dlg;
 use crate::ui::structure::window::{show_structure_window, StructureTab};
 use crate::utils::console;
+use crate::utils::task::{self, JobHandle};
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, DrawingArea, Notebook};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub fn setup(
     app: &Application,
@@ -64,72 +69,91 @@ pub fn setup(
     let st_weak_t = Rc::downgrade(&state);
     let nb_weak_t = notebook.downgrade();
 
+    let running: Conversions = Rc::default();
     toggle_action.connect_activate(move |_, _| {
-        if let Some(st) = st_weak_t.upgrade() {
-            if let Some(nb) = nb_weak_t.upgrade() {
-                if let Some(da) = crate::ui::get_active_drawing_area(&nb) {
-                    if let Some(why) = st.borrow().active_tab().not_a_crystal() {
-                        console::log_warn(&format!("Primitive/Conventional cell: {why} There is no crystal cell to convert."));
-                        return;
-                    }
-                    let target_type = {
-                        let mut state_mut = st.borrow_mut();
-                        state_mut.config.load_conventional = !state_mut.config.load_conventional;
-
-                        if state_mut.config.load_conventional {
-                            CellType::Conventional
-                        } else {
-                            CellType::Primitive
-                        }
-                    };
-
-                    convert_and_update(&st, &da, target_type);
-                }
-            }
+        let (Some(st), Some(nb)) = (st_weak_t.upgrade(), nb_weak_t.upgrade()) else { return };
+        let Some(da) = crate::ui::get_active_drawing_area(&nb) else { return };
+        if let Some(why) = st.borrow().active_tab().not_a_crystal() {
+            console::log_warn(&format!("Primitive/Conventional cell: {why} There is no crystal cell to convert."));
+            return;
         }
+        toggle_cell(&st, &da, &running);
     });
 
     app.add_action(&toggle_action);
 }
 
-// --- HELPER FUNCTION ---
-fn convert_and_update(state: &Rc<RefCell<AppState>>, da: &DrawingArea, cell_type: CellType) {
+/// A conversion being worked out: the structure it is for, and its job.
+type Conversions = Rc<RefCell<HashMap<u64, (Arc<Structure>, JobHandle)>>>;
+
+/// Switch the active tab to its other standard cell. The symmetry search
+/// behind it grows steeply with the atom count (minutes on a large supercell)
+/// and cannot be stopped, so it runs on a worker and the result is used only
+/// if the tab still holds the structure it was made from.
+fn toggle_cell(state: &Rc<RefCell<AppState>>, da: &DrawingArea, running: &Conversions) {
     // Convert the structure as it stands now, so edits made since load
-    // (deletions, element swaps, a supercell) survive the toggle. Falls back to
-    // the as-loaded cell only if the tab somehow holds no structure.
-    // Use shared borrow — we only need to read here.
-    let (source, tolerance) = {
+    // (deletions, element swaps, a supercell) survive the toggle.
+    let (id, source, tolerance, conventional) = {
         let st = state.borrow();
         let tab = st.active_tab();
-        (tab.structure.as_ref().or(tab.original_structure.as_ref()).cloned(), st.config.symmetry_tolerance)
+        let Some(s) = tab.structure.clone() else { return };
+        (tab.id, Arc::new(s), st.config.symmetry_tolerance, !st.config.load_conventional)
     };
+    if running.borrow().get(&id).is_some_and(|(s, _)| *s == source) {
+        console::log_info("Primitive/Conventional cell: still looking for the symmetry of this structure.");
+        return;
+    }
+    let n = source.atoms.len();
+    if n > QUICK_SEARCH_ATOMS {
+        console::log_info(&format!(
+            "Primitive/Conventional cell: looking for the symmetry of {n} atoms. This can take minutes; you can keep working."
+        ));
+    }
+    let (cell_type, view_name) =
+        if conventional { (CellType::Conventional, "Conventional") } else { (CellType::Primitive, "Primitive") };
 
-    if let Some(structure) = source {
-        match convert_structure(&structure, cell_type, tolerance) {
-            Ok(converted) => {
-                let view_name = match cell_type {
-                    CellType::Primitive => "Primitive",
-                    CellType::Conventional => "Conventional",
-                };
-                let mut st = state.borrow_mut();
-                let tab = st.active_tab_mut();
-                tab.commit(
-                    &format!("Switched to {} cell", view_name),
-                    converted.structure,
-                    crate::state::Edit::Reindexed,
-                );
-                if converted.largest_shift > 1e-4 {
-                    console::log_info(&format!(
-                        "The standard cell is exactly symmetric: atoms moved by up to {:.4} Å (symmetry tolerance {tolerance} Å, set in Analysis > Symmetry)",
-                        converted.largest_shift
-                    ));
-                }
-
+    let (weak_state, weak_da, done) = (Rc::downgrade(state), da.downgrade(), running.clone());
+    let (input, expected) = (source.clone(), source.clone());
+    let job = task::spawn(
+        move |_| {
+            // An unexpected panic must still arrive: until the result does,
+            // this tab counts as busy.
+            let run = || convert_structure(&input, cell_type, tolerance);
+            Some(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                    .unwrap_or_else(|p| Err(format!("internal error ({})", task::panic_message(p.as_ref())))),
+            )
+        },
+        move |result| {
+            done.borrow_mut().remove(&id);
+            let Some(state) = weak_state.upgrade() else { return };
+            let converted = match result {
+                Ok(c) => c,
+                Err(e) => return console::log_error(&format!("Cell conversion failed: {e}")),
+            };
+            let mut st = state.borrow_mut();
+            let Some(tab) = st.tab_unchanged(id, &expected) else {
+                return console::log_info(&format!(
+                    "{view_name} cell not applied: the structure was changed or closed while its symmetry was being found."
+                ));
+            };
+            tab.commit(
+                &format!("Switched to {view_name} cell"),
+                converted.structure,
+                crate::state::Edit::Reindexed,
+            );
+            st.config.load_conventional = conventional;
+            if converted.largest_shift > 1e-4 {
+                console::log_info(&format!(
+                    "The standard cell is exactly symmetric: atoms moved by up to {:.4} Å (symmetry tolerance {tolerance} Å, set in Analysis > Symmetry)",
+                    converted.largest_shift
+                ));
+            }
+            drop(st);
+            if let Some(da) = weak_da.upgrade() {
                 da.queue_draw();
             }
-            Err(e) => {
-                console::log_error(&format!("Cell conversion failed: {}", e));
-            }
-        }
-    }
+        },
+    );
+    running.borrow_mut().insert(id, (source, job));
 }

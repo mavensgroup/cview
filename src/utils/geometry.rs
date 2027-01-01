@@ -50,6 +50,54 @@ pub fn calculate_dihedral(p1: Point3, p2: Point3, p3: Point3, p4: Point3) -> f64
   y.atan2(x).to_degrees()
 }
 
+/// The plane through a set of points that leaves the least squared distance.
+#[derive(Clone, Debug)]
+pub struct PlaneFit {
+  pub centroid: Point3,
+  /// Unit normal; its largest component is positive.
+  pub normal: Point3,
+  /// Signed distance of each point from the plane, Å, along the normal.
+  pub deviations: Vec<f64>,
+  pub rmsd: f64,
+}
+
+pub fn centroid(points: &[Point3]) -> Option<Point3> {
+  if points.is_empty() {
+    return None;
+  }
+  let sum = points.iter().fold(Vector3::zeros(), |s, &p| s + Vector3::from(p));
+  Some((sum / points.len() as f64).into())
+}
+
+/// Least-squares plane through three or more points. `None` when they do not
+/// define one: fewer than three, or all on a line.
+pub fn fit_plane(points: &[Point3]) -> Option<PlaneFit> {
+  if points.len() < 3 {
+    return None;
+  }
+  let centre = centroid(points)?;
+  let c = Vector3::from(centre);
+  let scatter = points.iter().fold(Matrix3::zeros(), |m, &p| {
+    let d = Vector3::from(p) - c;
+    m + d * d.transpose()
+  });
+  let eigen = scatter.symmetric_eigen();
+  let mut order = [0, 1, 2];
+  order.sort_by(|&a, &b| eigen.eigenvalues[a].total_cmp(&eigen.eigenvalues[b]));
+  let (mid, largest) = (eigen.eigenvalues[order[1]], eigen.eigenvalues[order[2]]);
+  // On a line the spread across it is zero, and any plane through it fits.
+  if !largest.is_finite() || mid <= largest * 1e-10 {
+    return None;
+  }
+  let mut n = eigen.eigenvectors.column(order[0]).normalize();
+  if n[n.iamax()] < 0.0 {
+    n = -n;
+  }
+  let deviations: Vec<f64> = points.iter().map(|&p| (Vector3::from(p) - c).dot(&n)).collect();
+  let rmsd = (deviations.iter().map(|d| d * d).sum::<f64>() / points.len() as f64).sqrt();
+  Some(PlaneFit { centroid: centre, normal: n.into(), deviations, rmsd })
+}
+
 /// The shortest basis (Minkowski-reduced) of the lattice whose vectors are
 /// the columns of `m`; the same lattice, with vectors as short and as near to
 /// perpendicular as they can be. Searches over periodic images are only

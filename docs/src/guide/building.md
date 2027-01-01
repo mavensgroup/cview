@@ -113,7 +113,7 @@ CView also reads these files, including potentials written by an SCF run (`ALAT 
 **Selective Modification**: Change the element type of specific atoms rather than all instances.
 
 **Workflow**:
-1. Select atoms in the viewport (click + Shift to multi-select)
+1. Select atoms in the viewport (click each one, or hold `Shift` and drag a box)
 2. Open `Structure → Basis...`; the **Selected atoms** card shows how many atoms are selected, and the preview highlights them
 3. Enter the replacement element symbol
 4. Click **Change element**
@@ -133,6 +133,19 @@ The **Atoms** tab (**Edit → Add, Move or Replace Atoms...** or **Structure →
 - **Move to** places a single selected atom at a position; the fields start at its current one.
 
 The moved atoms stay selected. Positions are kept exactly as typed, never wrapped into the cell; an atom pushed more than half a cell outside it is not drawn, and the status line says so (**Basis → Standardize positions** wraps it back in).
+
+### Moving atoms with the mouse
+
+Hold `Ctrl` and drag an atom in the main view. If it is selected, the whole selection moves with it; otherwise it moves alone.
+
+- Atoms move in the plane of the screen and keep their depth: turn the structure first to choose the direction.
+- While you drag, a label shows how far you have come and the nearest atom that stays in place, in red when the two overlap. Distances and angles between selected atoms are updated too.
+- `Esc` calls the move off. Letting go makes it one step of **Edit → Undo**, and the selection stays.
+- All periodic copies of an atom move together. An atom left more than about half a cell outside the cell is put back into it by whole lattice vectors, which the System Log reports.
+
+For an exact position, use **Shift by** or **Move to** above. The cells of an OVF magnetization mesh cannot be moved.
+
+### Replacing atoms
 
 **Replace the selected atoms**: type the new element; the status line says what will change (e.g. `2 Ti, 1 O → Zr`) and the preview shows it. **Replace** changes them and keeps them selected. To replace every atom of an element, only some of them, or to mix an element into a site as a partial occupancy, use the **Basis** tab described above.
 
@@ -155,14 +168,15 @@ Crystallographic structures can be represented in two standard forms:
 
 ### Toggling Cell Type
 
-**Keyboard Shortcut**: Press `Ctrl + T` to toggle between primitive and conventional representations.
+**Keyboard Shortcut**: Press `T` (with the canvas focused) to toggle between primitive and conventional representations.
 
 **Menu Access**: `Structure → Toggle Primitive/Conventional`
 
 **What happens**:
 - CView uses the `moyo` library (spglib wrapper) to detect space group symmetry
 - Atomic positions are transformed to the new basis
-- The converted cell replaces the active structure. Conversion is derived from the originally loaded structure, so edits made after loading are not carried through this operation.
+- The converted cell replaces the active structure. It is made from the structure as it is now, with your edits, and is one step of **Edit → Undo**.
+- The search runs in the background, because it can take minutes on a large supercell (see [Large cells](symmetry.md#large-cells)). You can keep working; if you change the structure before the search ends, the result is not applied, and the System Log says so.
 
 >[!TIP]
 >Use **primitive cells** for DFT calculations to minimize computational cost. Use **conventional cells** for visualizing crystallographic relationships and comparing to literature structures.

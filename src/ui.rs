@@ -9,6 +9,7 @@ pub mod fermi_window;
 pub mod dos_window;
 pub mod export_dialog;
 pub mod interactions;
+pub mod measure_bar;
 pub mod preferences;
 pub mod spacegroup_builder;
 pub mod structure;
@@ -81,6 +82,7 @@ pub fn create_tab_content(state: Rc<RefCell<AppState>>, tab_id: usize) -> (Drawi
     );
     rendering::painter::draw_interstitial_sites(cr, tab, &bounds);
     rendering::painter::draw_measurements(cr, tab, &bounds);
+    rendering::painter::draw_atom_drag(cr, tab, &bounds);
     rendering::painter::draw_axes(cr, tab, w as f64, h as f64);
     rendering::painter::draw_selection_box(cr, tab);
   });

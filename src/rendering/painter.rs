@@ -1758,8 +1758,8 @@ pub fn draw_selection_box(cr: &cairo::Context, tab: &TabState) {
 const MEASURE_RGB: (f64, f64, f64) = (0.95, 0.45, 0.05);
 const MIN_IMAGE_RGB: (f64, f64, f64) = (0.55, 0.30, 0.85);
 
-/// Lines and values for the 2–4 atoms picked for measurement, in pick
-/// order: distances on each segment, the angle at every interior vertex,
+/// What is measured between the picked atoms. Each carries its letter; for
+/// 2–4 of them there are also lines and values, in pick order: distances on each segment, the angle at every interior vertex,
 /// and the dihedral beside the central bond. For a pair in a periodic cell
 /// whose nearest periodic separation is to a different image, a dashed line
 /// runs to that image as well.
@@ -1774,11 +1774,15 @@ pub fn draw_measurements(
     use crate::utils::geometry;
 
     let picked = tab.interaction.selected_in_order();
-    if !(2..=4).contains(&picked.len()) {
+    if !(2..=MAX_PICK_LETTERS).contains(&picked.len()) {
         return;
     }
-    let cart: Vec<[f64; 3]> = picked.iter().map(|a| a.cart_pos).collect();
+    let cart: Vec<[f64; 3]> = picked.iter().map(|a| tab.interaction.position_of(a)).collect();
     let scr: Vec<[f64; 3]> = cart.iter().map(|&p| bounds.project(p)).collect();
+    if cart.len() > 4 {
+        draw_pick_letters(cr, &scr);
+        return;
+    }
 
     cr.save().ok();
     cr.set_line_cap(cairo::LineCap::Round);
@@ -1881,6 +1885,60 @@ pub fn draw_measurements(
         );
     }
 
+    cr.restore().ok();
+    draw_pick_letters(cr, &scr);
+}
+
+/// More atoms than this are a region, not a measurement: letters on all of
+/// them would hide the structure.
+const MAX_PICK_LETTERS: usize = 26;
+
+/// The letter Structure Info calls each picked atom by, on the atom.
+fn draw_pick_letters(cr: &cairo::Context, at: &[[f64; 3]]) {
+    cr.save().ok();
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(13.0);
+    cr.set_line_join(cairo::LineJoin::Round);
+    for (i, p) in at.iter().enumerate() {
+        let text = crate::utils::report::pick_label(i);
+        let Ok(ext) = cr.text_extents(&text) else { continue };
+        cr.move_to(p[0] - ext.width() / 2.0 - ext.x_bearing(), p[1] - ext.height() / 2.0 - ext.y_bearing());
+        // A pale edge keeps it legible on a dark atom.
+        cr.text_path(&text);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
+        cr.set_line_width(3.0);
+        cr.stroke_preserve().ok();
+        cr.set_source_rgb(0.1, 0.1, 0.1);
+        cr.fill().ok();
+    }
+    cr.restore().ok();
+}
+
+/// While atoms are dragged: how far they have come, and the nearest atom that
+/// stays where it is, beside the one under the pointer.
+pub fn draw_atom_drag(cr: &cairo::Context, tab: &TabState, bounds: &crate::rendering::scene::SceneBounds) {
+    use crate::physics::operations::atom_edit;
+    let Some(d) = tab.interaction.atom_drag.as_ref().filter(|d| !d.cancelled && d.delta != [0.0; 3]) else { return };
+    let Some(s) = &tab.structure else { return };
+    let here = tab.interaction.position_of(&d.grabbed);
+    let p = bounds.project(here);
+    let [x, y, z] = d.delta;
+    let mut lines = vec![format!("{:.3} Å  ({x:+.3}, {y:+.3}, {z:+.3})", (x * x + y * y + z * z).sqrt())];
+    let mut accent = MEASURE_RGB;
+    if let Some((j, dist)) = atom_edit::nearest_atom(s, here, |i| d.atoms.contains(&i)) {
+        let close = atom_edit::overlapping(s, d.grabbed.original_index, j, dist);
+        if close {
+            accent = (0.85, 0.1, 0.1);
+        }
+        let note = if close { ", overlapping" } else { "" };
+        lines.push(format!("nearest {} #{j}: {dist:.3} Å{note}", s.atoms[j].element));
+    }
+    cr.save().ok();
+    let radius = tab.base_radius(&d.grabbed.element) * tab.style.atom_scale * bounds.scale;
+    let mut placed = Vec::new();
+    for (i, text) in lines.iter().enumerate() {
+        draw_measure_tag(cr, p[0], p[1] + radius + 18.0 + 20.0 * i as f64, text, accent, &mut placed);
+    }
     cr.restore().ok();
 }
 

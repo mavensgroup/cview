@@ -86,6 +86,27 @@ fn create_tracked_slider(
     (b, scale, id)
 }
 
+/// Keep a slider at the active tab's value, which changes without it when
+/// the tab is switched or Preferences sets the default.
+fn follow_active_tab(
+    state: &Rc<RefCell<AppState>>,
+    scale: &Scale,
+    handler: SignalHandlerId,
+    value: fn(&crate::state::TabState) -> f64,
+) {
+    let (state, scale) = (Rc::downgrade(state), scale.downgrade());
+    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+        let (Some(state), Some(scale)) = (state.upgrade(), scale.upgrade()) else {
+            return gtk4::glib::ControlFlow::Break;
+        };
+        let now = state.try_borrow().ok().and_then(|st| st.tabs.get(st.active_tab_index).map(value));
+        if let Some(v) = now.filter(|v| (v - scale.value()).abs() > 1e-6) {
+            SidebarHandles::set_blocked(&scale, &handler, v);
+        }
+        gtk4::glib::ControlFlow::Continue
+    });
+}
+
 /// Builds the sidebar and returns (ScrolledWindow, atom list container, handles
 /// for the View Controls sliders so mouse drag/scroll can sync them).
 pub fn build(
@@ -330,7 +351,7 @@ pub fn build(
     let s_as = state.clone();
     let nb_as = nb_weak.clone();
     let cb_as = queue_active_draw;
-    vbox_atom.append(&create_slider(
+    let (scale_box, atom_scale, atom_scale_id) = create_tracked_slider(
         "Scale",
         0.1,
         1.5,
@@ -340,7 +361,9 @@ pub fn build(
             s_as.borrow_mut().active_tab_mut().style.atom_scale = v;
             cb_as(&nb_as);
         }),
-    ));
+    );
+    vbox_atom.append(&scale_box);
+    follow_active_tab(&state, &atom_scale, atom_scale_id, |tab| tab.style.atom_scale);
 
     // --- Show Labels Toggle ---
     let check_labels = CheckButton::with_label("Show Atomic Symbols");
@@ -653,7 +676,7 @@ pub fn build(
     let s_br = state.clone();
     let nb_br = nb_weak.clone();
     let cb_br = queue_active_draw;
-    vbox_bonds.append(&create_slider(
+    let (radius_box, bond_radius, bond_radius_id) = create_tracked_slider(
         "Radius",
         0.01,
         0.5,
@@ -663,7 +686,9 @@ pub fn build(
             s_br.borrow_mut().active_tab_mut().style.bond_radius = v;
             cb_br(&nb_br);
         }),
-    ));
+    );
+    vbox_bonds.append(&radius_box);
+    follow_active_tab(&state, &bond_radius, bond_radius_id, |tab| tab.style.bond_radius);
 
     // Which pairs bond: per element pair, in the Bond Rules window.
     let btn_rules = Button::with_label("Bond Rules…");

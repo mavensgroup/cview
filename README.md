@@ -107,7 +107,9 @@ terminal.
 ---
 ## ❓ Troubleshooting
 1. Q: The XRD peaks look sharp/delta-like.
-    - A: The current implementation calculates integrated intensities. A Gaussian/Lorentzian broadening feature is planned for v1.1.Q: Slab generation fails for high-index planes.A: Ensure the $(hkl)$ indices define a valid plane within the primitive lattice limits. Very high indices (e.g., 10 10 1) may require excessive basis expansion.
+    - A: Raise **FWHM (°)** in the XRD tab: it sets the width of the (Gaussian) peaks, the same at every angle.
+1. Q: Slab generation fails for high-index planes.
+    - A: Ensure the $(hkl)$ indices define a valid plane within the primitive lattice limits. Very high indices (e.g., 10 10 1) may require excessive basis expansion.
 1. Q: I cannot see my file in the Open dialog.
     - A: The file filter might be hiding it. Select "All Supported Files" in the dropdown, or ensure your file has a standard extension (e.g., rename my_output to my_output.out).
 1. Q: The atoms look like a single clump/point.

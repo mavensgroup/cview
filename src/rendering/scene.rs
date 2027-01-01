@@ -17,7 +17,9 @@ pub struct RenderAtom {
     pub cart_pos: [f64; 3],    // Actual Cartesian position (before rotation)
     pub element: String,       // Keep as String for now for compatibility
     pub original_index: usize, // Base atom index from structure
-    pub unique_id: usize,      // Unique ID for this specific rendered instance
+    /// Names this rendered instance: the atom and which image of it, so it
+    /// stays the same when atoms move.
+    pub unique_id: usize,
     pub is_ghost: bool,
     /// Coordination-only ghost: participates in bond/polyhedra neighbor detection
     /// but is NEVER drawn and NEVER affects the bounding box / zoom.
@@ -25,6 +27,12 @@ pub struct RenderAtom {
     pub screen_radius: f64, // Rendered radius in pixels - used for accurate hit-testing
 }
 
+/// How far outside the cell (fractional) an atom or image still takes part:
+/// half a cell, for the coordination of atoms on a face. Beyond it an atom is
+/// not drawn where it is, only by its images inside the cell.
+pub const COORD_RANGE: f64 = 0.55;
+
+#[derive(Clone)]
 pub struct SceneBounds {
     pub scale: f64,
     pub width: f64,
@@ -40,6 +48,12 @@ pub struct SceneBounds {
 }
 
 impl SceneBounds {
+    /// The Cartesian shift that moves a point by (dx, dy) pixels on screen,
+    /// in the plane of the screen: its depth stays the same.
+    pub fn drag_vector(&self, dx: f64, dy: f64) -> [f64; 3] {
+        (self.rotation.transpose() * Vector3::new(dx / self.scale, dy / self.scale, 0.0)).into()
+    }
+
     /// Project a Cartesian point to screen space.
     ///
     /// Returns `[x, y, depth]` — depth in the same units as
@@ -96,8 +110,13 @@ pub fn calculate_scene(
 
     let inv_lattice_mat = lattice_mat.try_inverse();
 
-    let center_arr = get_rotation_center(tab, config);
-    let center = Vector3::new(center_arr[0], center_arr[1], center_arr[2]);
+    // While atoms are dragged the view stays as it was: if the fit to the
+    // window followed them, they would slip from under the pointer.
+    let drag = tab.interaction.atom_drag.as_ref().filter(|d| !is_export && !d.cancelled);
+    let center = match drag {
+        Some(d) => d.view.center,
+        None => Vector3::from(get_rotation_center(tab, config)),
+    };
 
     let transform_point = |p: Vector3<f64>| -> Vector3<f64> {
         let centered = p - center;
@@ -173,13 +192,15 @@ pub fn calculate_scene(
     let include_ghosts_in_bounds = tab.view.show_full_unit_cell;
 
     let tol = 0.05; // Visible boundary ghosts
-    let coord_tol = 0.55; // Coordination shell ghosts (covers half-cell images)
+    let coord_tol = COORD_RANGE; // Coordination shell ghosts (covers half-cell images)
 
     // --- 4. Process Atoms ---
-    let mut unique_id_counter = 0;
-
     for (i, atom) in structure.atoms.iter().enumerate() {
-        let pos_cart = Vector3::new(atom.position[0], atom.position[1], atom.position[2]);
+        let moved = drag.filter(|d| d.atoms.contains(&i));
+        let mut pos_cart = Vector3::from(atom.position);
+        if let Some(d) = moved {
+            pos_cart += Vector3::from(d.delta);
+        }
 
         let pos_frac = if let Some(inv) = inv_lattice_mat {
             inv.transpose() * pos_cart
@@ -189,9 +210,12 @@ pub fn calculate_scene(
 
         let element_ref = &atom.element;
 
+        let mut image = 0;
         for &sx in &shifts {
             for &sy in &shifts {
                 for &sz in &shifts {
+                    let unique_id = i * 27 + image;
+                    image += 1;
                     let nx = pos_frac.x + sx;
                     let ny = pos_frac.y + sy;
                     let nz = pos_frac.z + sz;
@@ -201,8 +225,11 @@ pub fn calculate_scene(
                     // ghost images may stray. Applying it to a molecule would
                     // silently delete atoms that sit outside their display
                     // box, which is exactly what happens to an XYZ molecule
-                    // larger than the default 20 A box.
+                    // larger than the default 20 A box. The atom under the
+                    // pointer stays too, however far it is taken.
+                    let held = moved.is_some() && sx == 0.0 && sy == 0.0 && sz == 0.0;
                     if periodic
+                        && !held
                         && (nx < -coord_tol
                             || nx > 1.0 + coord_tol
                             || ny < -coord_tol
@@ -269,24 +296,26 @@ pub fn calculate_scene(
                         cart_pos: [cart_vec.x, cart_vec.y, cart_vec.z],
                         element: element_ref.clone(),
                         original_index: i,
-                        unique_id: unique_id_counter,
+                        unique_id,
                         is_ghost,
                         is_coord_only,
                         screen_radius: 0.0,
                     });
-
-                    unique_id_counter += 1;
                 }
             }
         }
     }
 
     // --- 5. Calculate Scaling (World -> Pixel) ---
-    let box_cx = (min_x + max_x) / 2.0;
-    let box_cy = (min_y + max_y) / 2.0;
+    let [box_cx, box_cy] = match drag {
+        Some(d) => d.view.box_center,
+        None => [(min_x + max_x) / 2.0, (min_y + max_y) / 2.0],
+    };
 
     let final_scale = if is_export {
         manual_scale.unwrap_or(50.0)
+    } else if let Some(d) = drag {
+        d.view.scale
     } else {
         let model_w = (max_x - min_x).max(1.0);
         let model_h = (max_y - min_y).max(1.0);

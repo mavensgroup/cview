@@ -104,22 +104,12 @@ fn element_of(text: &str, s: &Structure) -> Option<String> {
 /// how close they come to an atom that did not move, flagged when that is far
 /// shorter than a bond, plus a note when one leaves the drawn range.
 fn proximity(s: &Structure, moved: &[usize]) -> String {
-    use crate::model::elements::get_covalent_radius;
     let esc = |t: &str| glib::markup_escape_text(t).to_string();
     let mut lines = Vec::new();
 
-    let mut best: Option<(usize, usize, f64)> = None;
-    for &i in moved {
-        if let Some((j, d)) = atom_edit::nearest_atom(s, s.atoms[i].position, moved) {
-            if best.is_none_or(|b| d < b.2) {
-                best = Some((i, j, d));
-            }
-        }
-    }
-    if let Some((i, j, d)) = best {
-        let (a, b) = (&s.atoms[i].element, &s.atoms[j].element);
-        let text = format!("Nearest other atom: {b} at {d:.3} Å");
-        if d < 0.5 * (get_covalent_radius(a) + get_covalent_radius(b)) {
+    if let Some((i, j, d)) = atom_edit::closest_contact(s, moved) {
+        let text = format!("Nearest other atom: {} at {d:.3} Å", s.atoms[j].element);
+        if atom_edit::overlapping(s, i, j, d) {
             lines.push(format!("<span color='red'>{} (overlapping)</span>", esc(&text)));
         } else {
             lines.push(esc(&text));

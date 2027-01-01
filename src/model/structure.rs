@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize}; // Assuming you use these for saving/loading
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Atom {
     pub element: String,
     pub position: [f64; 3],
@@ -42,7 +42,7 @@ fn default_occupancy() -> f64 {
     1.0
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Structure {
     // Lattice vectors: [a_vec, b_vec, c_vec]
     pub lattice: [[f64; 3]; 3],

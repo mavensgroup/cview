@@ -402,10 +402,17 @@ fn build_appearance_tab(state: Rc<RefCell<AppState>>, da: gtk::DrawingArea) -> g
     as_scale.set_value(state.borrow().config.default_atom_scale);
     as_scale.set_draw_value(true);
     let s_as = state.clone();
+    let da_as = da.clone();
     as_scale.connect_value_changed(move |sc| {
         let mut st = s_as.borrow_mut();
         st.config.default_atom_scale = sc.value();
+        // Update active tab immediately
+        if !st.tabs.is_empty() {
+            st.active_tab_mut().style.atom_scale = sc.value();
+        }
         st.save_config();
+        drop(st);
+        da_as.queue_draw();
     });
     vbox.append(&as_scale);
 
@@ -416,15 +423,19 @@ fn build_appearance_tab(state: Rc<RefCell<AppState>>, da: gtk::DrawingArea) -> g
     br_scale.set_value(state.borrow().config.default_bond_radius);
     br_scale.set_draw_value(true);
     let s_br = state.clone();
+    let da_br = da.clone();
     br_scale.connect_value_changed(move |sc| {
         let mut st = s_br.borrow_mut();
         st.config.default_bond_radius = sc.value();
+        // Update active tab immediately
+        if !st.tabs.is_empty() {
+            st.active_tab_mut().style.bond_radius = sc.value();
+        }
         st.save_config();
+        drop(st);
+        da_br.queue_draw();
     });
     vbox.append(&br_scale);
-
-    // Suppress unused variable warning for `da` clone not used beyond color buttons
-    let _ = da;
 
     vbox
 }
